@@ -208,8 +208,13 @@ planted rows below, over four seeds, drawing in log h gave the edge a correlatio
 0.979-0.982, against 0.948-0.979 drawn evenly in h; chances within 0.010-0.023 of what came in
 each tenth, against 0.026-0.048; and the moments' bends 0.94-0.97, against 0.80-0.96. One
 measure went the other way: the size followed the edge's own bend less, 0.26-0.63 against
-0.43-0.90, since many horizons drawn in log h sit near 20 minutes, where the planted edge is
-zero.
+0.43-0.90. Its own draw is not why. Over six seeds, with size drawn evenly in h and the others
+in log h, it followed the bend no better than with all in log h (0.42 against 0.45 on
+average), at nearly twice the horizons a batch; with size in log h and the others evenly in h,
+it followed it best of all (0.86). The size sees through the shared eye, and the other
+specialists shape that eye. The bend is also the planted edge's own: with an edge as small as
+a market's, 0.05 at one minute against noise of 0.6, the size followed E|z| at 0.96-0.97 on
+average whichever way the horizons were drawn.
 
 Tests: `-k step7`. Every row comes once an epoch and each batch gets new horizons, drawn in
 proportion to 1/h; a seed gives the same tree twice; weight decay pulls the weights in; and the
@@ -225,7 +230,7 @@ are bends no straight line sees, −|x1| and |x2|. On fresh rows, over four seed
   10% each. Its width follows how wild the row is, with a correlation of 0.95-0.97.
 - `worst` and `best`: the bends, with correlations of 0.93-0.97.
 - `size`: it follows how wild the row is (0.65-0.96), but the bend |x0| of the edge only in part
-  (0.26-0.63). One bend among 971 inputs needs more learning than a test allows.
+  (0.26-0.63): the eye it sees through is shaped by the other specialists, as above.
 - the market expert: 0.995-0.997.
 
 ## Step 8: the forecast, once learned (`forecast`)
