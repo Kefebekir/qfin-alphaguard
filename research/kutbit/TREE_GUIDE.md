@@ -1,0 +1,264 @@
+# The KUTBIT tree, step by step
+
+This is step 2b of the KUTBIT tree, Efe's architecture of 29-30 November 2026 (the page
+[KUTBIT Ağacı](https://claude.ai/artifact/PXd9gHYhR8K4MjyCVr5o2b)): the horizon KUTBITs and
+their specialists, and the market expert. The code is one file, `research/kutbit/tree.py`, in
+eight steps, each with its tests in `tests/test_kutbit_tree.py`. Its rows and targets come from
+`tree_data.py`. The screen that will judge it, step 2c, comes next.
+
+PyTorch is a tool for tensors and derivatives only (decision 0024, section 7). The layers, the
+losses, Adam and the learning loop are written in `tree.py`; there is no `torch.nn` and no
+`torch.optim`, and a test checks it.
+
+## The idea in six lines
+
+1. At each row and each horizon h of 1 to 389 minutes ahead, a horizon KUTBIT forecasts what
+   `tree_data.py` measures: whether the hedged move to minute h is up, that move in usual moves
+   (`z`), its size, its worst and best moments on the way, and the range it falls in.
+2. All horizons share one eye, which reads the 971 inputs once. Each horizon then reads what the
+   eye saw in its own way: its identity puts a gain and a shift on every unit (FiLM).
+3. A horizon's identity is a small network of log h, √h and h. KUTBIT-274 and KUTBIT-275 are
+   alike; KUTBIT-5 is not.
+4. Six specialists, each with its own hidden layer, give the forecasts. Beside them runs a
+   straight path, as the ridge sees, which each horizon reads with its own weights.
+5. The market expert is a smaller KUTBIT of the same build that sees only QQQ's columns. Its
+   direction is for information only: KUTBIT never bets on QQQ.
+6. A new tree forecasts nothing. It learns only where a KUTBIT is awake, with Adam written by
+   hand, from batches of 4,096 rows at 64 horizons drawn evenly in log h.
+
+## Where it runs
+
+PyTorch lives in `data/llmenv`, beside the project's environment, with the GPU. Run every test
+from the repository's root:
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py -k step4
+```
+
+In the project's environment and in CI these tests are skipped, since PyTorch is not there.
+
+## Step 1: the constants
+
+| Name | Value | What it is |
+| --- | --- | --- |
+| `MOST` | 389 | the longest horizon: from the open's first entry to the close |
+| `BATCH` | 4,096 | rows in each step of learning |
+| `HORIZONS_A_BATCH` | 64 | horizons each batch learns, none twice |
+| `RATE`, `BETAS`, `EPSILON` | 0.001; 0.9, 0.999; 1e-8 | Adam's, as in the network of variant 2 |
+| `QUANTILES` | 0.1, 0.9 | the range's two ends |
+| `EYE`, `STATE`, `IDENTITY`, `LINE`, `SPECIAL` | 256, 64, 32, 32, 32 | a horizon KUTBIT's widths |
+| `MARKET_EYE` … `MARKET_SPECIAL` | 64, 32, 16, 16, 16 | the market expert's |
+
+`MARKET_COLUMNS` are the 123 inputs the market expert sees: QQQ's move in each of the window's
+120 minutes (the `market` channel), then the time of day, the minutes left and the VIX. None of
+them is a stock's own.
+
+Tests: `-k step1`. They also build inputs with `net_data.inputs_of`, each value marking its
+channel, and check that these columns are QQQ's and no other column of the window is.
+
+## Step 2: the parameters (`init`)
+
+Each kind of KUTBIT, `kutbit.` for the horizon KUTBITs and `market.` for the market expert, has
+eleven tensors, and each of its specialists five more:
+
+| Name | Shape (a horizon KUTBIT's) | Starts at |
+| --- | --- | --- |
+| `eye`, `eye_bias` | 971 × 256, 256 | He's scale, zero |
+| `look`, `look_bias` | 256 × 64, 64 | He's scale, zero |
+| `line` | 971 × 32 | √(1 / 971) |
+| `identity1`, `identity1_bias` | 3 × 32, 32 | He's scale, zero |
+| `identity2`, `identity2_bias` | 32 × 32, 32 | √(1 / 32), zero |
+| `gain`, `shift` | 32 × 64 each | zero |
+| `<specialist>.hidden`, `.hidden_bias` | 64 × 32, 32 | He's scale, zero |
+| `<specialist>.out`, `.out_bias` | 32 × n, n | zero |
+| `<specialist>.read` | 32 × 32n | zero |
+
+n is the number of a specialist's outputs: one, or two for the range. In all, 72 tensors and
+338,059 numbers: 321,511 for the horizon KUTBITs and 16,548 for the market expert.
+
+- **He's scale** for a layer a ReLU follows, √(2 / its inputs); **√(1 / its inputs)** for a
+  layer with no ReLU after it, so each output spreads like one input.
+- **Why some start at zero.** With every `out`, `out_bias` and `read` at zero, a new tree
+  forecasts nothing. With `gain` and `shift` at zero, every horizon starts by looking the same
+  way. The gradient reaches `out` and `read` first, since the hidden layers and the straight
+  path already give something; after that it flows back to the rest. `line` is drawn and not
+  zero, or `line` and `read` would hold each other at zero forever.
+- **The seed.** All the drawing comes from one generator, so a seed always gives the same tree.
+
+Tests: `-k step2`. Every shape and count, how each tensor starts, and the seed.
+
+## Step 3: each horizon's identity (`place`, `identity`)
+
+```
+place(h) = 2 · [log h / log 389,  √(h / 389),  h / 389] − 1      about −1 at 1 minute, 1 at 389
+u_h      = ReLU(place(h) · identity1 + identity1_bias) · identity2 + identity2_bias
+```
+
+- **Three ways to stand.** log h tells the first minutes apart: 1, 2 and 5 are far from each
+  other. h tells the afternoon apart. √h lies between them.
+- **Near horizons, near identities.** u_h is a smooth function of where h stands. The tests
+  check that KUTBIT-274 and KUTBIT-275 are a hundred times nearer each other than KUTBIT-5 is to
+  KUTBIT-275, and that KUTBIT-1 and KUTBIT-2 are far apart.
+
+Tests: `-k step3`. Where a horizon stands and its identity, by hand, and the nearness.
+
+## Step 4: the forecast (`sight`, `specialist`, `forward`)
+
+For each kind of KUTBIT, on its own columns of x:
+
+```
+eye    = ReLU(x · eye + eye_bias)                          [rows, 256], once for every horizon
+seen   = eye · look + look_bias                            [rows, 64]
+state  = ReLU(seen ⊙ (1 + u_h · gain) + u_h · shift)       [rows, horizons, 64]
+line   = x · line                                          [rows, 32]
+each specialist:
+hidden = ReLU(state · hidden + hidden_bias)                [rows, horizons, 32]
+raw    = hidden · out + out_bias + line · (u_h · read)     [rows, horizons, n]
+```
+
+Then:
+- `up` and `market_up` stay as logits; the chance of up is σ(logit).
+- `z`, `worst`, `best`, `market_move` and `market_worst` are the raw outputs.
+- `size` and `market_size` pass a softplus, so they are never below zero.
+- the range is a centre and a width: `low` = centre − softplus(width), `high` = centre +
+  softplus(width). The 10% never lies above the 90%, and any low ≤ high can be reached.
+
+Why each part:
+- **The eye reads once.** The 971 inputs are the same for every horizon, so they pass the big
+  first layer once a row, not 389 times.
+- **FiLM: each horizon reads the eye its own way** (Perez and others, 2018). The identity sets a
+  gain and a shift on each of the 64 units before their ReLU. One unit may matter to KUTBIT-3
+  and be switched off for KUTBIT-275. Weight decay pulls `gain` and `shift` to zero, so
+  horizons differ only where the data says they should.
+- **The straight path is the ridge's view.** Each specialist reads the 32 straight features with
+  weights that the horizon's identity sets (`u_h · read`). So each horizon can have its own
+  straight line, as a ridge fitted per horizon has; all of them lie in the same 32 directions
+  of the 971 inputs.
+- **Each specialist has one job.** Its own hidden layer serves only its own outputs. A test
+  moves each specialist's parameters in turn and checks that no other forecast changes by a bit.
+- **The market expert sees only QQQ.** A test moves every other column and checks that its
+  forecasts do not change by a bit.
+
+Tests: `-k step4`. A new tree forecasts nothing: a chance of one half, a `z` of zero, a size of
+log 2 and a range of ±log 2. A small tree matches the formulas worked by hand in numpy, a
+horizon at a time. With `gain`, `shift` and `read` at zero, every horizon forecasts the same.
+
+## Step 5: the loss (`softplus`, `cross_entropy`, `pinball`, `loss`)
+
+Each target's loss is averaged over the pairs of a row and a horizon whose KUTBIT is awake:
+
+| Part | Loss | The forecast that makes it smallest |
+| --- | --- | --- |
+| `up`, `market_up` | cross-entropy, softplus(l) − l·y | the true chance: it is calibrated |
+| `z`, `size`, `worst`, `best`, `market_move`, `market_size`, `market_worst` | square error | the expected value |
+| `low`, `high` | pinball at 0.1 and 0.9, against `z` | `z`'s 10% and 90% |
+
+- **Pinball.** For a miss of the target less the forecast, the loss is q × miss when the target
+  is above and (q − 1) × miss when it is below. At q = 0.1, a target below the forecast costs
+  nine times one above, so the forecast settles where 10% of the targets lie below it.
+- **Asleep pairs learn nothing.** Their targets are set to zero first and their losses left out.
+  A test fills them with NaN, infinity and 10³⁰⁰: the loss and every gradient stay exactly the
+  same.
+- **The parts are added with equal weights.** Each specialist's own layers learn only from its
+  own part. The eye, the identity and the straight path learn from all of them.
+- **Softplus, written by hand: its slope at zero.** PyTorch takes the slopes of ReLU and of |x|
+  at exactly zero as zero. Written as max(x, 0) + log(1 + e^−|x|), softplus would then have no
+  slope at zero, and every size output, which starts at exactly zero, would never learn. Written
+  as (x + |x|) / 2 + log(1 + e^−|x|), its slope at zero is one half, as it should be. The
+  cross-entropy uses the same softplus, so its slope at a logit of zero is ½ − y. Tests check
+  both, and a planted bug of that kind is caught.
+- PyTorch's derivatives of the whole loss are checked against small differences, on a small tree
+  in double precision.
+
+Tests: `-k step5`.
+
+## Step 6: Adam, by hand (`adam`, `step`)
+
+The same as the network's of variant 2 (NETWORK_GUIDE.md, step 5): running means of each
+number's gradient and its square, corrected for starting at zero; a step of RATE × m̂ / (√v̂ +
+1e-8); and decoupled weight decay. Decay pulls every weight in and never a bias. Here the
+weights are exactly the matrices and the biases exactly the vectors, and a test checks it.
+
+Tests: `-k step6`. Two steps by hand, the first step's size, and decay without a gradient.
+
+## Step 7: learning (`drawn_horizons`, `learn`)
+
+```
+learn(feed, decay, seed, epochs, after_epoch)
+```
+
+1. One generator, seeded by `seed`. It draws the tree (step 2), then each epoch's order of the
+   rows, then each batch's horizons.
+2. Each epoch, every row comes once, in a new random order, in batches of 4,096. Each batch
+   draws its own 64 horizons, gets its inputs and targets from the feed
+   (`tree_data.TreeRows.batch`), and takes one step of Adam on the sum of the losses.
+3. After each epoch it calls `after_epoch(epoch, params)`.
+
+**Horizons are drawn evenly in log h**, each with a chance in proportion to 1/h, none twice.
+Out of 64 horizons a batch, the six commanders' bands get:
+
+| Band | 1-5 | 6-15 | 16-30 | 31-60 | 61-120 | 121-389 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Drawn evenly in log h | 5.0 | 8.3 | 8.4 | 10.3 | 11.4 | 20.6 |
+| Drawn evenly in h | 0.8 | 1.6 | 2.5 | 4.9 | 9.9 | 44.3 |
+
+Drawn evenly in h, the five KUTBITs of the first minutes would be in a batch less than once
+together. A long horizon has many near neighbours to learn from; a short one has none. On the
+planted rows below, over four seeds, drawing in log h gave the edge a correlation of
+0.979-0.982, against 0.948-0.979 drawn evenly in h; chances within 0.010-0.023 of what came in
+each tenth, against 0.026-0.048; and the moments' bends 0.94-0.97, against 0.80-0.96. One
+measure went the other way: the size followed the edge's own bend less, 0.26-0.63 against
+0.43-0.90, since many horizons drawn in log h sit near 20 minutes, where the planted edge is
+zero.
+
+Tests: `-k step7`. Every row comes once an epoch and each batch gets new horizons, drawn in
+proportion to 1/h; a seed gives the same tree twice; weight decay pulls the weights in; and the
+tree learns from `TreeRows`' own batches. Then a small tree learns planted rows: 16,384 rows, 10
+epochs, about 5 seconds on the CPU. At horizon h a stock's `z` is slope(h) times its first input
+plus noise, and the slope turns from +0.8 at one minute to −0.8 at 389. The noise is wilder on
+some rows, as markets are: its spread grows with the fourth input. The worst and best moments
+are bends no straight line sees, −|x1| and |x2|. On fresh rows, over four seeds:
+- `z`: a correlation of 0.98 with the planted edge at 1, 5, 100 and 300 minutes, whose slopes
+  are +0.80, +0.53, −0.60 and −0.79. Each KUTBIT learns its own horizon's edge, sign and all.
+- the chances: in each tenth of its forecasts, up came as often as it said, within 0.023.
+- the range: 10.1-12.2% of the outcomes fell below `low` and 9.3-11.6% above `high`, against
+  10% each. Its width follows how wild the row is, with a correlation of 0.95-0.97.
+- `worst` and `best`: the bends, with correlations of 0.93-0.97.
+- `size`: it follows how wild the row is (0.65-0.96), but the bend |x0| of the edge only in part
+  (0.26-0.63). One bend among 971 inputs needs more learning than a test allows.
+- the market expert: 0.995-0.997.
+
+## Step 8: the forecast, once learned (`forecast`)
+
+The same as step 4, without keeping what a gradient would need, and the chances of up as
+chances, σ(logit), from 0 to 1. The harness will forecast unseen days at every horizon with it.
+
+Tests: `-k step8`.
+
+## What it costs
+
+On this laptop's GPU (an RTX 5070 Laptop, 8 GB), timed with made-up tensors of the real sizes:
+- a step of 4,096 rows at 64 horizons takes about 42 ms: 11 to forecast and reckon the loss,
+  20 for the derivatives and about 10 for Adam's step, written by hand over 72 tensors. The
+  feed adds 5 ms;
+- an epoch of the 12 million rows of 2016-2017 takes about 2.3 minutes;
+- forecasting 4,096 rows at all 389 horizons takes 53 ms, so a year's six million rows take
+  about 1.3 minutes;
+- the tree's learning needs about 0.5 GB of the GPU, beside the 2.45 GB of the rows.
+
+## What comes next
+
+Step 2c is the screen, which Efe runs. The tree learns on 2016-2017 and is judged on 2018, days
+it has never seen. Each KUTBIT gets a report card: its forecasts at its own horizon against a
+ridge fitted for that horizon alone, its chances' calibration and its range's cover. A placebo
+on random walks must find nothing first. Only then come the initiative, the commanders and the
+top KUTBIT (step 3), and decision 0029's rules, before 2019 and 2020-2021 are touched.
+
+## In a minute
+
+The tree gives every minute ahead to the close its own KUTBIT, without 389 separate networks. One
+eye reads the inputs once, and each horizon reads it through its own identity, so near horizons
+think alike and far ones may not. Six specialists each answer one question: up or down, how
+much, how big, how bad on the way, how good on the way, and in what range. A small market expert
+watches only QQQ. Every part starts at zero, learns only where its KUTBIT is awake, and is
+written by hand, down to Adam and to the slope of a softplus at zero.
