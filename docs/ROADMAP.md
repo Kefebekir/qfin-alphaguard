@@ -151,8 +151,12 @@ week alongside university.
     passes up a value, a confidence and an idea. Six commanders, which see each other, each
     listen to a band and make one offer, and a top KUTBIT weighs the offers as Efe would and
     trades or waits. The whole tree counts as one variant of the seven left. Its first step,
-    every horizon's targets (`research/kutbit/curve_data.py`), is built: at the five old
-    horizons they are the network's, bit for bit. Next, the tree's first version, then a screen
+    every horizon's targets and the path to them, worst and best moments included
+    (`research/kutbit/curve_data.py`), is built: at the five old horizons the targets are the
+    network's, bit for bit, and every horizon matches labels.py. Efe has since split each
+    horizon KUTBIT into six specialists and one that takes the initiative, and given QQQ a
+    market expert whose report sets the hedge and the size, never a bet on QQQ's direction.
+    Next, the tree's first version, then a screen
     on 2016-2018 before any rules are written. The bank of real paths and the simulator wait
     for a forecast that pays its own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's

@@ -10,6 +10,7 @@ A row is the close of bar t of a session of n bars (labels.py). A position opene
 filled at the open of bar t + 1 and held to the close of bar t + h, or to the session's last
 bar if that comes first. For each row this module stores:
 - `o` and `c`, the open and the close of bar t + 1; `qo` and `qc`, QQQ's;
+- `lo` and `hi`, the low and the high of bar t + 1; `qlo` and `qhi`, QQQ's;
 - `a` and `b`, the running sum of the squared usual moves up to bar t and up to bar t + 1
   (labels.targets' `squares` at t + 1 and t + 2);
 - `beta`, the slope on QQQ known before the open;
@@ -23,10 +24,22 @@ From them, at any horizon h, exactly as labels.targets reckons it:
 - `z` = apart / scale, clipped at ±5 as the skill test's;
 - `cut` is true where the session ends before minute h: KUTBIT-h is asleep there.
 
+And the path to that exit (`curve_paths`):
+- `worst` and `best`, exactly as labels.labels reckons a long position's: the lowest low and
+  the highest high of the bars held, over the entry, minus one; `market_worst` and
+  `market_best`, QQQ's the same way;
+- `hedged_worst` and `hedged_best`, the hedged position's: its lowest and highest value at the
+  closes of the bars held, ret - beta * QQQ's ret at each close. A bar shows when the stock and
+  QQQ each made their extremes, not both together, so this is reckoned at the closes only. At
+  the last bar held it is `apart`.
+
+At leverage the worst moment on the way, not the exit, is what closes an account.
+
 - `build`: each year of 2016-2021, on the real prices and on the skill test's random walks with
   the same seeds, in the network's row order (net_data.py). Every row's targets at the five old
   horizons must equal the network's stored `z` and `apart` bit for bit, and some sessions of
-  each year are reckoned again at other horizons by labels.targets itself, or the build stops.
+  each year are reckoned again at every horizon by labels.py itself, targets and paths alike,
+  or the build stops.
   Each year goes to DATA/kutbit/curve/<real|random>/<year>.npz, with a manifest of the code
   and the network's rows it was made from. 2022-2026 are not read.
 
@@ -43,7 +56,7 @@ import net_data
 import numpy as np
 import polars as pl
 import skill
-from labels import HORIZONS, targets
+from labels import HORIZONS, labels, targets
 
 DATA = Path("data")
 HERE = Path(__file__).parent
@@ -52,14 +65,19 @@ FIELDS = {  # each stored array, a value a row, and its type
     "c": np.float64,  # the close of bar t + 1
     "qo": np.float64,  # QQQ's open of bar t + 1
     "qc": np.float64,  # QQQ's close of bar t + 1
+    "lo": np.float64,  # the low of bar t + 1
+    "hi": np.float64,  # the high of bar t + 1
+    "qlo": np.float64,  # QQQ's low of bar t + 1
+    "qhi": np.float64,  # QQQ's high of bar t + 1
     "a": np.float64,  # the sum of the squared usual moves of bars 0 .. t
     "b": np.float64,  # the same of bars 0 .. t + 1
     "beta": np.float64,
     "left": np.int16,  # the rows of the session after this one
 }
-CHECKED_HORIZONS = (2, 7, 42, 123, 275, 389)  # reckoned again by labels.targets
-CHECKED_SESSIONS = 5  # sessions a year reckoned again at those horizons
 MOST = 389  # the longest horizon: a full session's last bar from its first
+CHECKED_HORIZONS = tuple(range(1, MOST + 2))  # every horizon, and one past the longest
+CHECKED_SESSIONS = 5  # sessions a year reckoned again by labels.py at those horizons
+PATH_CELLS = 2_000_000  # rows times minutes gathered at once for the paths
 CODE = {  # the code whose SHA-256 each year's record keeps
     "curve_data.py": HERE / "curve_data.py",
     "labels.py": HERE / "labels.py",
@@ -84,6 +102,10 @@ def session_fields(own, market) -> dict[str, np.ndarray]:
         "c": own.close[1:],
         "qo": market.open[1:],
         "qc": market.close[1:],
+        "lo": own.low[1:],
+        "hi": own.high[1:],
+        "qlo": market.low[1:],
+        "qhi": market.high[1:],
         "a": squares[t + 1],
         "b": squares[t + 2],
         "beta": np.full(n - 1, own.beta),
@@ -115,6 +137,50 @@ def curve_targets(curve: dict, rows: np.ndarray, h: int) -> dict[str, np.ndarray
 def awake(curve: dict, rows: np.ndarray, h: int) -> np.ndarray:
     """Where KUTBIT-h has a minute h before the session ends."""
     return h - 1 <= curve["left"][rows].astype(np.int64)
+
+
+PATHS = (  # each path's name, the stored field it follows, its entry and its extreme
+    ("worst", "lo", "o", np.minimum),
+    ("best", "hi", "o", np.maximum),
+    ("market_worst", "qlo", "qo", np.minimum),
+    ("market_best", "qhi", "qo", np.maximum),
+)
+
+
+def curve_paths(curve: dict, rows: np.ndarray, horizons) -> dict[str, np.ndarray]:
+    """The worst and the best moments from the entry to each horizon's exit, [rows, horizons]:
+    the stock's and QQQ's as labels.labels reckons them, the lowest low and the highest high of
+    bars t + 1 .. min(t + h, n - 1) over the entry, minus one; and the hedged position's, its
+    lowest and highest value at those bars' closes."""
+    horizons = np.asarray(horizons, dtype=np.int64)
+    if (horizons < 1).any():
+        raise ValueError("a horizon is at least one minute")
+    most = int(horizons.max())
+    minutes = np.arange(most)
+    names = [name for name, *_ in PATHS] + ["hedged_worst", "hedged_best"]
+    out = {name: np.empty((len(rows), len(horizons))) for name in names}
+    step = max(1, PATH_CELLS // most)
+    for start in range(0, len(rows), step):
+        r = rows[start : start + step]
+        inside = minutes[None, :] <= curve["left"][r].astype(np.int64)[:, None]
+        at = np.minimum(r[:, None] + minutes[None, :], len(curve["o"]) - 1)
+        for name, field, entry, pick in PATHS:
+            past = np.inf if pick is np.minimum else -np.inf
+            window = np.where(inside, curve[field][at], past)
+            extreme = pick.accumulate(window, axis=1)[:, horizons - 1]
+            out[name][start : start + step] = extreme / curve[entry][r][:, None] - 1
+        own = curve["c"][at] / curve["o"][r][:, None] - 1
+        market = curve["qc"][at] / curve["qo"][r][:, None] - 1
+        hedged = own - curve["beta"][r][:, None] * market
+        for name, pick, past in (
+            ("hedged_worst", np.minimum, np.inf),
+            ("hedged_best", np.maximum, -np.inf),
+        ):
+            window = np.where(inside, hedged, past)
+            out[name][start : start + step] = pick.accumulate(window, axis=1)[
+                :, horizons - 1
+            ]
+    return out
 
 
 # --- the sessions, in the network's order ----------------------------------------------------
@@ -248,23 +314,33 @@ def spread(count: int) -> set[int]:
 
 
 def again(table: dict, parts: list[dict], spot: dict) -> list[str]:
-    """The sessions in `spot`, by their position in the year, reckoned again by labels.targets
-    at CHECKED_HORIZONS: where the curve differs."""
+    """The sessions in `spot`, by their position in the year, reckoned again by labels.py at
+    CHECKED_HORIZONS, targets and paths alike: where the curve differs."""
     starts = np.concatenate([[0], np.cumsum([len(p["o"]) for p in parts])])
     found = []
     for i, (own, market) in spot.items():
         rows = np.arange(starts[i], starts[i + 1])
         theirs = targets(own, market, CHECKED_HORIZONS)
-        for h in CHECKED_HORIZONS:
+        prices = (market.open, market.high, market.low, market.close)
+        of_market = labels(*prices, CHECKED_HORIZONS)
+        paths = curve_paths(table, rows, CHECKED_HORIZONS)
+        for col, h in enumerate(CHECKED_HORIZONS):
             mine = curve_targets(table, rows, h)
             want = np.clip(theirs[h]["z"][:-1], -skill.CLIP_TARGET, skill.CLIP_TARGET)
-            if not (
-                np.array_equal(mine["z"], want)
-                and np.array_equal(mine["apart"], theirs[h]["apart"][:-1])
-                and np.array_equal(mine["ret"], theirs[h]["ret"][:-1])
-                and np.array_equal(mine["cut"], theirs[h]["cut"][:-1])
-            ):
-                found.append(f"session {i} at {h} minutes differs from labels.targets")
+            same = [
+                np.array_equal(mine["z"], want),
+                np.array_equal(mine["apart"], theirs[h]["apart"][:-1]),
+                np.array_equal(mine["ret"], theirs[h]["ret"][:-1]),
+                np.array_equal(mine["cut"], theirs[h]["cut"][:-1]),
+                np.array_equal(paths["worst"][:, col], theirs[h]["worst"][:-1]),
+                np.array_equal(paths["best"][:, col], theirs[h]["best"][:-1]),
+                np.array_equal(
+                    paths["market_worst"][:, col], of_market[h]["worst"][:-1]
+                ),
+                np.array_equal(paths["market_best"][:, col], of_market[h]["best"][:-1]),
+            ]
+            if not all(same):
+                found.append(f"session {i} at {h} minutes differs from labels.py")
     return found
 
 

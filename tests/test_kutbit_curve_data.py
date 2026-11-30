@@ -28,7 +28,7 @@ made = loaded(
 )
 import net_data
 import skill
-from labels import HORIZONS, targets
+from labels import HORIZONS, labels, targets
 
 
 def quiet(*_):
@@ -79,6 +79,14 @@ def test_every_horizon_is_labels_targets_bit_for_bit(n):
             mine["z"], np.clip(want["z"][:-1], -skill.CLIP_TARGET, skill.CLIP_TARGET)
         )
         assert np.array_equal(mine["cut"], want["cut"][:-1])
+    paths = cd.curve_paths(curve, rows, horizons)
+    prices = (market.open, market.high, market.low, market.close)
+    of_market = labels(*prices, horizons)
+    for col, h in enumerate(horizons):
+        assert np.array_equal(paths["worst"][:, col], theirs[h]["worst"][:-1])
+        assert np.array_equal(paths["best"][:, col], theirs[h]["best"][:-1])
+        assert np.array_equal(paths["market_worst"][:, col], of_market[h]["worst"][:-1])
+        assert np.array_equal(paths["market_best"][:, col], of_market[h]["best"][:-1])
 
 
 def test_a_session_s_stored_numbers():
@@ -90,6 +98,11 @@ def test_a_session_s_stored_numbers():
     )
     assert np.array_equal(f["qo"], market.open[1:])
     assert np.array_equal(f["qc"], market.close[1:])
+    assert np.array_equal(f["lo"], own.low[1:]) and np.array_equal(
+        f["hi"], own.high[1:]
+    )
+    assert np.array_equal(f["qlo"], market.low[1:])
+    assert np.array_equal(f["qhi"], market.high[1:])
     squares = np.cumsum(own.swing**2)
     assert np.array_equal(f["a"], squares[:5])  # bars 0 .. t
     assert np.array_equal(f["b"], squares[1:])  # bars 0 .. t + 1
@@ -119,6 +132,8 @@ def test_a_kutbit_sleeps_once_its_minute_is_past_the_close():
     )
     with pytest.raises(ValueError, match="at least one minute"):
         cd.curve_targets(curve, rows, 0)
+    with pytest.raises(ValueError, match="at least one minute"):
+        cd.curve_paths(curve, rows, (0, 3))
 
 
 def test_the_checked_sessions_spread_over_the_year():
@@ -181,7 +196,7 @@ def test_a_curve_wrong_only_at_long_horizons_is_caught_by_labels_targets(
         return found
 
     monkeypatch.setattr(cd, "curve_targets", planted)
-    with pytest.raises(ValueError, match="differs from labels.targets"):
+    with pytest.raises(ValueError, match="differs from labels.py"):
         cd.build(store, log=quiet)
 
 
@@ -264,3 +279,57 @@ def test_a_year_whose_record_changed_is_built_again(store):
     again = [s for s in said if not s.endswith("already")]
     assert len(again) == 1 and again[0].startswith("random 2020: ")
     cd.load(store, "random", (2020,))
+
+
+def test_the_paths_are_the_same_gathered_in_any_chunks(monkeypatch):
+    rng = np.random.default_rng(4)
+    curves = [cd.session_fields(session(rng, n), session(rng, n)) for n in (40, 7, 25)]
+    curve = {k: np.concatenate([c[k] for c in curves]) for k in cd.FIELDS}
+    rows = np.arange(len(curve["o"]))
+    horizons = (1, 3, 9, 30, 41)
+    whole = cd.curve_paths(curve, rows, horizons)
+    monkeypatch.setattr(cd, "PATH_CELLS", 50)
+    chunked = cd.curve_paths(curve, rows, horizons)
+    for name in whole:
+        assert np.array_equal(whole[name], chunked[name])
+    one = cd.curve_paths(curve, rows[::3], (9,))
+    assert np.array_equal(one["worst"][:, 0], whole["worst"][::3, 2])
+
+
+@pytest.mark.parametrize("field", ["lo", "hi", "qlo", "qhi"])
+def test_a_wrong_low_or_high_is_caught_by_labels(store, monkeypatch, field):
+    honest = cd.session_fields
+
+    def planted(own, market):
+        found = honest(own, market)
+        found[field] = found[field] * (0.999 if field.endswith("lo") else 1.001)
+        return found
+
+    monkeypatch.setattr(cd, "session_fields", planted)
+    with pytest.raises(ValueError, match="differs from labels.py"):
+        cd.build(store, log=quiet)
+
+
+def test_the_hedged_path_is_the_hedged_value_at_each_close():
+    rng = np.random.default_rng(5)
+    n = 30
+    own, market = session(rng, n, beta=1.4), session(rng, n, beta=0.0)
+    curve = cd.session_fields(own, market)
+    rows = np.arange(n - 1)
+    horizons = (1, 2, 5, 17, 29, 35)
+    paths = cd.curve_paths(curve, rows, horizons)
+    for col, h in enumerate(horizons):
+        for t in rows:
+            k = np.arange(min(h - 1, n - 2 - t) + 1)
+            entry, q_entry = own.open[t + 1], market.open[t + 1]
+            value = (own.close[t + 1 + k] / entry - 1) - 1.4 * (
+                market.close[t + 1 + k] / q_entry - 1
+            )
+            assert paths["hedged_worst"][t, col] == value.min()
+            assert paths["hedged_best"][t, col] == value.max()
+        apart = cd.curve_targets(curve, rows, h)["apart"]
+        assert (paths["hedged_worst"][:, col] <= apart).all()
+        assert (apart <= paths["hedged_best"][:, col]).all()
+    first = cd.curve_targets(curve, rows, 1)["apart"]
+    assert np.array_equal(paths["hedged_worst"][:, 0], first)
+    assert np.array_equal(paths["hedged_best"][:, 0], first)
