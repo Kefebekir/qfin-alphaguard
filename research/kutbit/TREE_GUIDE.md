@@ -4,7 +4,7 @@ This is step 2b of the KUTBIT tree, Efe's architecture of 29-30 November 2026 (t
 [KUTBIT Ağacı](https://claude.ai/artifact/PXd9gHYhR8K4MjyCVr5o2b)): the horizon KUTBITs and
 their specialists, and the market expert. The code is one file, `research/kutbit/tree.py`, in
 eight steps, each with its tests in `tests/test_kutbit_tree.py`. Its rows and targets come from
-`tree_data.py`. The screen that will judge it, step 2c, comes next.
+`tree_data.py`. The screen that judges it, step 2c, is `screen.py` (README, "The screen").
 
 PyTorch is a tool for tensors and derivatives only (decision 0024, section 7). The layers, the
 losses, Adam and the learning loop are written in `tree.py`; there is no `torch.nn` and no
@@ -253,11 +253,13 @@ On this laptop's GPU (an RTX 5070 Laptop, 8 GB), timed with made-up tensors of t
 
 ## What comes next
 
-Step 2c is the screen, which Efe runs. The tree learns on 2016-2017 and is judged on 2018, days
-it has never seen. Each KUTBIT gets a report card: its forecasts at its own horizon against a
-ridge fitted for that horizon alone, its chances' calibration and its range's cover. A placebo
-on random walks must find nothing first. Only then come the initiative, the commanders and the
-top KUTBIT (step 3), and decision 0029's rules, before 2019 and 2020-2021 are touched.
+Step 2c, the screen, is written (`screen.py`), and Efe runs it. The tree learns on 2016-2017 and
+is judged on 2018, days it has never seen. Each KUTBIT gets a report card: each specialist's
+forecasts at its own horizon against a ridge fitted for that horizon and target alone, its
+chances' calibration, its range's cover, and whether its strongest forecasts pay their own
+costs. A placebo on random walks must find nothing first. Only then come the initiative, the
+commanders and the top KUTBIT (step 3), and decision 0029's rules, before 2019 and 2020-2021 are
+touched.
 
 ## In a minute
 

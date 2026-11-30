@@ -83,6 +83,7 @@ def by_hand(own, market, t: int, h: int, unit: float) -> dict:
         "market_worst": float(
             np.clip((market.low[closes].min() / q_entry - 1) / usual, -clip, clip)
         ),
+        "apart": float(theirs["apart"][t]),
     }
 
 
@@ -94,13 +95,13 @@ def test_every_target_is_reckoned_from_the_sessions_themselves():
     unit = td.market_unit(curve, np.arange(len(curve["o"])))
     rows = np.arange(len(curve["o"]))
     found = td.tree_targets(curve, rows, HORIZONS, unit)
-    assert set(found) == set(td.NAMES)
+    assert set(found) == set(td.NAMES) | {"apart"}
     start = 0
     for own, market in pairs:
         for t in range(len(own.open) - 1):
             for col, h in enumerate(HORIZONS):
                 want = by_hand(own, market, t, h, unit)
-                for name in td.NAMES:
+                for name in td.NAMES + td.CARRIED:
                     assert found[name][start + t, col] == want[name], (name, t, h)
         start += len(own.open) - 1
 
@@ -192,7 +193,7 @@ def test_a_batch_s_targets_are_tree_targets_bit_for_bit():
         feed = td.TreeRows(net, curve, mean, scale, cost, unit, device)
         index = torch.as_tensor(rows, device=device)
         got = feed.targets(index, HORIZONS)
-        for name in td.NAMES:
+        for name in td.NAMES + td.CARRIED:
             assert np.array_equal(got[name].cpu().numpy(), want[name]), (name, device)
         x, found, paid = feed.batch(index, HORIZONS)
         assert x.shape == (len(rows), 971) and x.dtype == torch.float32

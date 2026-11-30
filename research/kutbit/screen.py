@@ -1,0 +1,1853 @@
+"""The KUTBIT tree's screen, step 2c: every horizon KUTBIT's karne on days it never saw.
+
+The tree (`tree.py`) learns on 2016-2017. On 2018 each horizon KUTBIT's specialists are judged,
+each against a ruler of its own: at each horizon and for each target, a ridge fitted the skill
+test's way (`skill.fit`) on the same rows, inputs and targets, at the pairs where the KUTBIT is
+awake. A ridge's penalty is chosen for each band of horizons and each target by fitting it on
+2016 and judging it on 2017, so 2018 is looked at once, at the end. The direction's ruler is the
+ridge's chance, kept between 0 and 1, and beside it the learning rows' rate of up at each
+horizon. The range's ruler is the ridge's return, plus the ridge's size (at least FLOOR) times
+the points where 10% and 90% of the learning rows fell from it, in those sizes.
+
+The karne, for each of the 389 horizon KUTBITs and each band of the six commanders:
+- return (`z`): each day's correlation with z, about the means of all the pairs, and its margin
+  over the ruler day by day, with a t; and the square error;
+- direction (`up`): each day's correlation of its chance with up, and its margin over the
+  ruler's, with a t; the Brier score, against the ruler's and the rate of up's; and, in each
+  tenth of its chances, how often up came;
+- size, worst and best: each day's correlation and the square error, against the ruler's;
+- range: the share of z below `low` and above `high`, 10% each when right, and the pinball loss
+  against the ruler's;
+- the strongest 1% of the return's forecasts at each horizon, traded in their direction: the
+  hedged return in bps after each signal's own round trip, with a t clustered by day.
+A specialist beats its ruler at a horizon where its margin, day by day, reaches a t of PROOF: in
+each day's correlation for the return and the direction, whose edge is small enough that a
+forecast's own noise would decide a loss; in its loss for the others. The market expert is
+judged the same way against ridges on its own columns, for information only: KUTBIT never bets
+on QQQ.
+
+The runs, each in data/llmenv with eight threads:
+- `smoke`: a few days of the random walks through every step, timed. It shows no score.
+- `placebo`: the screen on the skill test's random walks, where nothing can be forecast. No
+  direction measure (each day's correlation of the return, the direction, QQQ's move and its
+  direction, the tree's margins over the ruler in them, and the strongest 1%) may reach |t|
+  PLACEBO_T in any band, or the harness is wrong and nothing runs on real prices. Losses are
+  shown, not gated: a forecast's own noise adds to its loss every day. And a walk keeps each
+  minute's usual move and the beta, so how wild a row is can be known: size, worst, best and
+  range are shown too.
+- `screen`: the same on real prices, after a placebo that passed on today's code. Every run is
+  kept, so each look at 2018 stays on the record. It keeps the tree and the ruler it learned.
+- `without-qqq`: the tree learned again with QQQ's moves taken out of what it sees, judged on
+  the same days beside the screen's tree and ruler; after a screen on today's code.
+
+Each record keeps the SHA-256 of CODE. The records, the tree, the ruler and the page,
+screen.html, are in DATA/kutbit/screen.
+
+    OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.py \\
+        smoke|placebo|screen|without-qqq [DATA]
+"""
+
+import hashlib
+import html
+import json
+import math
+import sys
+import time
+import warnings
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import costs
+import curve_data
+import net_data
+import net_harness
+import numpy as np
+import skill
+import tree_data
+
+from qfin_alphaguard.kutbit.features import CHANNELS, SCALARS, WINDOW
+
+# --- the settings ---------------------------------------------------------------------------
+
+DATA = Path("data")
+HERE = Path(__file__).parent
+LEARN_YEARS = (2016, 2017)  # the tree and the ruler learn on these
+FIT_YEAR, CHOOSE_YEAR = (
+    LEARN_YEARS  # a ridge's penalty: fitted on the first, chosen on the second
+)
+JUDGE_YEAR = 2018
+SEED, EPOCHS, DECAY = 1, 10, 0.1  # the tree's
+MOST = curve_data.MOST  # the longest horizon, 389 minutes
+BANDS = (
+    (1, 5),
+    (6, 15),
+    (16, 30),
+    (31, 60),
+    (61, 120),
+    (121, MOST),
+)  # the six commanders'
+PENALTIES = skill.PENALTIES
+INPUTS = WINDOW * len(CHANNELS) + len(SCALARS)  # 971
+STOCK = ("z", "up", "size", "worst", "best")  # the ruler's ridges on all the inputs
+MARKET = (
+    "market_move",
+    "market_up",
+    "market_size",
+    "market_worst",
+)  # on the market's columns
+VALUES = ("z", "size", "worst", "best", "market_move", "market_size", "market_worst")
+CHANCES = ("up", "market_up")
+QQQ_COLUMNS = tuple(  # QQQ's move in each minute of the window
+    minute * len(CHANNELS) + CHANNELS.index("market") for minute in range(WINDOW)
+)
+MARKET_COLUMNS = QQQ_COLUMNS + tuple(  # and what the market expert sees beside it
+    WINDOW * len(CHANNELS) + SCALARS.index(name) for name in ("time", "left", "vix")
+)
+KINDS = {"stock": (None, STOCK), "market": (MARKET_COLUMNS, MARKET)}
+STRONGEST = 0.01  # the share of a horizon's return forecasts traded
+QUANTILES = (0.1, 0.9)  # the range's two ends
+FLOOR = 0.05  # the least size the ruler's range is drawn with
+EDGE = 1e-3  # a ruler's chance is kept this far from 0 and 1 for the cross-entropy
+SAMPLE = (
+    131_072  # judged rows for the learning curve, the strongest's cut and the tenths
+)
+RANGE_SAMPLE = 262_144  # learning rows for the points of the ruler's range
+SAMPLE_SEED = 29
+CHUNK = 4_096  # rows at a time
+TENTHS = 10
+PROOF = 2.0
+PLACEBO_T = skill.PLACEBO_T
+SMOKE_DAYS = 30  # each year's first sessions in the smoke, enough to fill whole chunks
+CODE = (
+    "screen.py",
+    "tree.py",
+    "tree_data.py",
+    "curve_data.py",
+    "net_harness.py",
+    "net_data.py",
+    "skill.py",
+    "costs.py",
+)
+
+
+def horizons() -> tuple[int, ...]:
+    return tuple(range(1, MOST + 1))
+
+
+def checked_bands() -> None:
+    """The bands must hold every horizon once, in order."""
+    found = [h for lo, hi in BANDS for h in range(lo, hi + 1)]
+    if found != list(horizons()):
+        raise ValueError(f"the bands {BANDS} do not hold 1 to {MOST} once each")
+
+
+def inputs_of(kind: str) -> int:
+    columns, _ = KINDS[kind]
+    return INPUTS if columns is None else len(columns)
+
+
+def sample(count: int, size: int) -> np.ndarray:
+    """`size` of `count` row positions, the same at every run, in order."""
+    rng = np.random.default_rng(SAMPLE_SEED)
+    return np.sort(rng.choice(count, size=min(size, count), replace=False))
+
+
+def positions(rows: np.ndarray, on, size: int | None = None):
+    """`rows` CHUNK (or `size`) at a time: where each chunk starts, its rows, and them as a
+    tensor."""
+    import torch
+
+    size = size or CHUNK
+    for start in range(0, len(rows), size):
+        part = rows[start : start + size]
+        yield start, part, torch.as_tensor(part, device=on)
+
+
+def ratio(top: np.ndarray, bottom: np.ndarray) -> np.ndarray:
+    """top / bottom where bottom is above zero, NaN elsewhere."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(bottom > 0, top / np.where(bottom > 0, bottom, 1.0), np.nan)
+
+
+def quiet_nan(function, *args, **kwargs):
+    """A numpy reduction that may meet a slice of NaNs only, which then gives NaN quietly."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return function(*args, **kwargs)
+
+
+# --- the ruler: a ridge for each horizon and target -----------------------------------------
+
+
+class Running:
+    """The moments of the rows added so far, on the device in float64, as skill.Moments keeps
+    them: their count, the sums of their inputs and cross products, and for each horizon and
+    target the target's sum and its products with the inputs. A row's targets are zero where it
+    is asleep, so it adds nothing there."""
+
+    def __init__(self, inputs: int, width: int, device):
+        import torch
+
+        def zeros(*shape):
+            return torch.zeros(*shape, dtype=torch.float64, device=device)
+
+        self.n, self.s, self.q = 0, zeros(inputs), zeros(inputs, inputs)
+        self.r, self.t = zeros(inputs, width), zeros(width)
+
+    def add(self, x, y) -> None:
+        """Rows `x` [rows, inputs] and their targets `y` [rows, columns]: the first columns of
+        the width, since a row has no target beyond the horizons it is awake at."""
+        width = y.shape[1]
+        self.n += len(x)
+        self.s += x.sum(dim=0)
+        self.q += x.T @ x
+        self.r[:, :width] += x.T @ y
+        self.t[:width] += y.sum(dim=0)
+
+    def moments(self, columns: slice) -> skill.Moments:
+        """The moments so far, copied: on the CPU a tensor's numpy array is the tensor itself,
+        and would go on changing as rows are added."""
+        return skill.Moments(
+            self.n,
+            self.s.cpu().numpy().copy(),
+            self.q.cpu().numpy().copy(),
+            self.r[:, columns].cpu().numpy().copy(),
+            self.t[columns].cpu().numpy().copy(),
+        )
+
+
+def fit(m: skill.Moments, penalty: float) -> skill.Ridge:
+    """skill.fit, or a ridge forecasting nothing where fewer than two rows are awake."""
+    if m.n < 2:
+        return skill.Ridge(np.zeros(m.r.shape[1]), np.zeros(m.r.shape))
+    return skill.fit(m, penalty)
+
+
+def awake_counts(left: np.ndarray) -> np.ndarray:
+    """At each horizon h, how many rows are awake: those with at least h - 1 minutes left."""
+    counts = np.bincount(np.minimum(left, MOST - 1).astype(np.int64), minlength=MOST)
+    return np.cumsum(counts[::-1])[::-1]
+
+
+def added(feed, part: np.ndarray, early: np.ndarray, running: dict, hs) -> None:
+    """Rows `part` of the feed, at horizons `hs`, into the running moments of their year:
+    `early` marks those of FIT_YEAR."""
+    import torch
+
+    index = torch.as_tensor(part, device=feed.device)
+    x, _ = feed.inputs.batch(index)
+    found = feed.targets(index, hs)
+    awake = found["awake"] > 0
+    first = torch.as_tensor(early, device=feed.device)
+    for kind, (columns, names) in KINDS.items():
+        seen = (x if columns is None else x[:, list(columns)]).double()
+        y = torch.stack([torch.where(awake, found[n], 0.0) for n in names], dim=2)
+        y = y.reshape(len(part), -1)
+        for year, mine in (("early", first), ("late", ~first)):
+            if bool(mine.any()):
+                running[(kind, year)].add(seen[mine], y[mine])
+
+
+def moments_each(feed, early: np.ndarray):
+    """Each horizon's moments, from the longest to the shortest, for each kind: on the learning
+    rows of FIT_YEAR (`early`, a mask over the feed's rows), and on all of them. Yields (h,
+    {(kind, "early" or "final"): skill.Moments}).
+
+    The rows go in by the minutes they have left, most first. When horizon h's turn comes, every
+    row awake at h has gone in and no other: the rows still to come have fewer than h - 1
+    minutes left. So one pass gives each horizon its own rows' moments, and each row is read
+    once."""
+    left = feed.left.cpu().numpy()
+    order = np.argsort(-left, kind="stable")
+    upto = awake_counts(left)
+    hs = horizons()
+    running = {
+        (kind, year): Running(inputs_of(kind), MOST * len(names), feed.device)
+        for kind, (_, names) in KINDS.items()
+        for year in ("early", "late")
+    }
+    done = 0
+    for h in range(MOST, 0, -1):
+        for start in range(done, upto[h - 1], CHUNK):
+            part = order[start : min(start + CHUNK, upto[h - 1])]
+            added(feed, part, early[part], running, hs[:h])
+        done = upto[h - 1]
+        found = {}
+        for kind, (_, names) in KINDS.items():
+            columns = slice((h - 1) * len(names), h * len(names))
+            first = running[(kind, "early")].moments(columns)
+            found[(kind, "early")] = first
+            found[(kind, "final")] = first + running[(kind, "late")].moments(columns)
+        yield h, found
+
+
+def fitted(feed, early: np.ndarray, log=print, clock: dict | None = None) -> dict:
+    """Every horizon's ridges, for each target at each penalty, on the learning rows of FIT_YEAR
+    (`early`, a mask over the feed's rows) and on all of them; with each horizon's rows and
+    the means of its targets. `clock` gets the seconds of the pass and of the fits."""
+    found = {
+        (kind, part): {
+            "intercept": np.zeros((len(PENALTIES), MOST, len(names))),
+            "beta": np.zeros((len(PENALTIES), inputs_of(kind), MOST, len(names))),
+            "rows": np.zeros(MOST, dtype=np.int64),
+            "mean": np.full((MOST, len(names)), np.nan),
+        }
+        for kind, (_, names) in KINDS.items()
+        for part in ("early", "final")
+    }
+    started, solving = time.time(), 0.0
+    for h, each in moments_each(feed, early):
+        began = time.time()
+        for key, m in each.items():
+            into = found[key]
+            into["rows"][h - 1] = m.n
+            if m.n:
+                into["mean"][h - 1] = m.t / m.n
+            for p, penalty in enumerate(PENALTIES):
+                ridge = fit(m, penalty)
+                into["intercept"][p, h - 1] = ridge.intercept
+                into["beta"][p, :, h - 1] = ridge.beta
+        solving += time.time() - began
+        if h % 50 == 1:
+            log(
+                f"  the ruler: horizons {h}-{MOST} fitted ({time.time() - started:.0f} s)"
+            )
+    if clock is not None:
+        clock["moments"] = time.time() - started - solving
+        clock["fits"] = solving
+    return found
+
+
+def chosen(feed, late: np.ndarray, found: dict, log=print) -> dict:
+    """For each kind, target and band, the penalty whose FIT_YEAR ridges forecast CHOOSE_YEAR's
+    awake pairs (`late`, a mask over the feed's rows) best: their correlation, as skill.choose
+    scores a penalty, averaged over the band's horizons. A tie keeps the smaller penalty."""
+    import torch
+
+    hs, device = horizons(), feed.device
+    weights, sums = {}, {}
+    for kind, (_, names) in KINDS.items():
+        fits = found[(kind, "early")]
+        beta = torch.as_tensor(fits["beta"], dtype=torch.float32, device=device)
+        weights[kind] = (
+            beta.permute(1, 0, 2, 3).reshape(beta.shape[1], -1),
+            torch.as_tensor(
+                fits["intercept"].reshape(-1), dtype=torch.float32, device=device
+            ),
+        )
+        shape = (len(PENALTIES), MOST, len(names))
+        sums[kind] = {
+            k: torch.zeros(
+                shape[1:] if k in ("y", "yy") else shape,
+                dtype=torch.float64,
+                device=device,
+            )
+            for k in ("f", "ff", "fy", "y", "yy")
+        } | {"n": torch.zeros(MOST, dtype=torch.float64, device=device)}
+    started = time.time()
+    with torch.no_grad():
+        for _, part, index in positions(np.flatnonzero(late), device, CHUNK // 4):
+            x, _ = feed.inputs.batch(index)
+            target = feed.targets(index, hs)
+            awake = target["awake"] > 0
+            for kind, (columns, names) in KINDS.items():
+                seen = x if columns is None else x[:, list(columns)]
+                w, b = weights[kind]
+                f = (seen @ w + b).reshape(len(part), len(PENALTIES), MOST, len(names))
+                f = torch.where(awake[:, None, :, None], f.double(), 0.0)
+                y = torch.stack(
+                    [torch.where(awake, target[n], 0.0) for n in names], dim=2
+                )
+                s = sums[kind]
+                s["f"] += f.sum(dim=0)
+                s["ff"] += (f * f).sum(dim=0)
+                s["fy"] += (f * y[:, None]).sum(dim=0)
+                s["y"] += y.sum(dim=0)
+                s["yy"] += (y * y).sum(dim=0)
+                s["n"] += awake.sum(dim=0)
+    log(
+        f"  the ruler: penalties judged on {CHOOSE_YEAR} ({time.time() - started:.0f} s)"
+    )
+    choice = {}
+    for kind, (_, names) in KINDS.items():
+        s = {k: v.cpu().numpy() for k, v in sums[kind].items()}
+        n = s["n"][:, None]
+        cov = s["fy"] - s["f"] * ratio(s["y"], n)[None]
+        vf = s["ff"] - s["f"] * ratio(s["f"], n[None])
+        vy = (s["yy"] - s["y"] * ratio(s["y"], n))[None]
+        ok = (vf > 0) & (vy > 0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            corr = np.where(ok, cov / np.sqrt(np.where(ok, vf * vy, 1.0)), np.nan)
+        choice[kind] = {}
+        for k, name in enumerate(names):
+            choice[kind][name] = []
+            for lo, hi in BANDS:
+                scores = quiet_nan(np.nanmean, corr[:, lo - 1 : hi, k], axis=1)
+                best = 0 if np.isnan(scores).all() else int(np.nanargmax(scores))
+                choice[kind][name].append(
+                    {"penalty": PENALTIES[best], "scores": scores.tolist()}
+                )
+    return choice
+
+
+def ruler_of(found: dict, choice: dict) -> dict:
+    """The ridges kept: for each kind, target and band, the fit on all the learning rows at the
+    penalty chosen; and each chance's rate of up on them, at each horizon."""
+    arrays = {}
+    for kind, (_, names) in KINDS.items():
+        fits = found[(kind, "final")]
+        intercept = np.zeros((MOST, len(names)))
+        beta = np.zeros((inputs_of(kind), MOST, len(names)))
+        for k, name in enumerate(names):
+            for (lo, hi), kept in zip(BANDS, choice[kind][name], strict=True):
+                p = PENALTIES.index(kept["penalty"])
+                intercept[lo - 1 : hi, k] = fits["intercept"][p, lo - 1 : hi, k]
+                beta[:, lo - 1 : hi, k] = fits["beta"][p, :, lo - 1 : hi, k]
+        arrays[f"{kind}_intercept"], arrays[f"{kind}_beta"] = intercept, beta
+        for k, name in enumerate(names):
+            if name in CHANCES:
+                arrays[f"base_{name}"] = fits["mean"][:, k]
+    return arrays
+
+
+class Ruler:
+    """The ridges kept, on a device. `forecast(x)` gives every horizon's forecasts of the
+    standardised inputs `x`, named as tree.forecast names them, the chances between 0 and 1;
+    the range once its points, `low` and `high`, are in the arrays."""
+
+    def __init__(self, arrays: dict, device):
+        import torch
+
+        def on(a):
+            return torch.as_tensor(np.asarray(a), dtype=torch.float32, device=device)
+
+        self.arrays = arrays
+        self.parts = {
+            kind: (
+                on(arrays[f"{kind}_beta"].reshape(inputs_of(kind), -1)),
+                on(arrays[f"{kind}_intercept"].reshape(-1)),
+                None if columns is None else torch.as_tensor(columns, device=device),
+            )
+            for kind, (columns, _) in KINDS.items()
+        }
+        self.points = (
+            (on(arrays["low"]), on(arrays["high"])) if "low" in arrays else None
+        )
+
+    def forecast(self, x) -> dict:
+        out = {}
+        for kind, (_, names) in KINDS.items():
+            w, b, columns = self.parts[kind]
+            seen = x if columns is None else x[:, columns]
+            f = (seen @ w + b).reshape(len(x), MOST, len(names))
+            out |= {name: f[:, :, k] for k, name in enumerate(names)}
+        for c in CHANCES:
+            out[c] = out[c].clamp(0.0, 1.0)
+        if self.points is not None:
+            width = out["size"].clamp(min=FLOOR)
+            low, high = self.points
+            out["low"], out["high"] = out["z"] + low * width, out["z"] + high * width
+        return out
+
+
+def range_points(feed, ruler: Ruler) -> tuple[np.ndarray, np.ndarray]:
+    """At each horizon, where QUANTILES of the learning rows' z fell from the ruler's return, in
+    the ruler's sizes (at least FLOOR), over RANGE_SAMPLE of the rows."""
+    import torch
+
+    rows, hs = sample(feed.count, RANGE_SAMPLE), horizons()
+    found = np.full((len(rows), MOST), np.nan)
+    with torch.no_grad():
+        for start, part, index in positions(rows, feed.device):
+            x, _ = feed.inputs.batch(index)
+            target = feed.targets(index, hs)
+            out = ruler.forecast(x)
+            apart = (target["z"] - out["z"].double()) / out["size"].double().clamp(
+                min=FLOOR
+            )
+            apart = torch.where(target["awake"] > 0, apart, torch.nan)
+            found[start : start + len(part)] = apart.cpu().numpy()
+    low, high = quiet_nan(np.nanquantile, found, QUANTILES, axis=0)
+    return low, high
+
+
+def learned_ruler(
+    feed, year: np.ndarray, log=print, clock: dict | None = None
+) -> tuple[dict, dict, dict]:
+    """The ruler on the learning rows: its fits, the penalties chosen and the arrays kept.
+    `clock` gets the seconds of each step."""
+    clock = {} if clock is None else clock
+    started = time.time()
+    found = fitted(feed, year == FIT_YEAR, log, clock)
+    began = time.time()
+    choice = chosen(feed, year == CHOOSE_YEAR, found, log)
+    arrays = ruler_of(found, choice)
+    clock["choice"] = time.time() - began
+    began = time.time()
+    arrays["low"], arrays["high"] = range_points(feed, Ruler(arrays, feed.device))
+    clock["range"] = time.time() - began
+    log(f"  the ruler: done ({time.time() - started:.0f} s)")
+    rows = {kind: found[(kind, "final")]["rows"] for kind in KINDS}
+    return arrays, choice, rows
+
+
+# --- the tree -------------------------------------------------------------------------------
+
+
+class WithoutQQQ:
+    """A feed whose inputs have QQQ's moves at their mean, zero once standardised, so that a
+    tree learns without them."""
+
+    def __init__(self, feed):
+        import torch
+
+        self.feed, self.count, self.device = feed, feed.count, feed.device
+        self.columns = torch.as_tensor(QQQ_COLUMNS, device=feed.device)
+
+    def batch(self, index, hs):
+        x, targets, cost = self.feed.batch(index, hs)
+        x[:, self.columns] = 0.0
+        return x, targets, cost
+
+
+def tree_forecaster(params: dict, blind: bool = False):
+    """The tree's forecasts of standardised inputs at every horizon, its chances from 0 to 1.
+    A blind tree's inputs lose QQQ's moves first, and it gives no forecasts of QQQ, since its
+    market expert has not seen them."""
+    import torch
+    import tree
+
+    hs = horizons()
+    columns = None
+    if blind:
+        columns = torch.as_tensor(
+            QQQ_COLUMNS, device=next(iter(params.values())).device
+        )
+
+    def forecast(x):
+        if columns is not None:
+            x = x.clone()
+            x[:, columns] = 0.0
+        out = tree.forecast(params, x, hs)
+        if blind:
+            out = {k: v for k, v in out.items() if not k.startswith("market_")}
+        return out
+
+    return forecast
+
+
+def as_logits(forecaster):
+    """A forecaster whose chances are turned into logits, as tree.loss takes them; a chance of
+    0 or 1 is kept EDGE away from them first."""
+    import torch
+
+    def forecast(x):
+        out = forecaster(x)
+        return out | {
+            c: torch.logit(out[c].clamp(EDGE, 1 - EDGE)) for c in CHANCES if c in out
+        }
+
+    return forecast
+
+
+def sample_losses(feed, rows: np.ndarray, forecaster) -> dict:
+    """Each part of tree.loss over the awake pairs of `rows` at every horizon; `forecaster`
+    gives logits."""
+    import torch
+    import tree
+
+    totals, pairs, hs = {}, 0, horizons()
+    with torch.no_grad():
+        for _, _, index in positions(rows, feed.device):
+            x, targets, _ = feed.batch(index, hs)
+            n = int(targets["awake"].sum())
+            _, parts = tree.loss(forecaster(x), targets)
+            pairs += n
+            for name, value in parts.items():
+                totals[name] = totals.get(name, 0.0) + float(value) * n
+    return {name: total / pairs for name, total in totals.items()} if pairs else {}
+
+
+def learned_tree(
+    feed, judge, rows: np.ndarray, epochs: int, log=print, clock: dict | None = None
+):
+    """The tree, learned on `feed` as tree.learn learns it with SEED and DECAY, and after each
+    epoch its loss on the judged rows `rows`, each part. `clock` gets the seconds of the
+    learning and of the losses."""
+    import tree
+
+    curve, started, hs = [], time.time(), horizons()
+    looked = [0.0]
+
+    def after(epoch, params):
+        began = time.time()
+        curve.append(sample_losses(judge, rows, lambda x: tree.forward(params, x, hs)))
+        looked[0] += time.time() - began
+        log(
+            f"  the tree: epoch {epoch} of {epochs} ({time.time() - started:.0f} s), "
+            f"its loss on the judged sample {sum(curve[-1].values()):.5f}"
+        )
+
+    params = tree.learn(feed, DECAY, SEED, epochs, after)
+    if clock is not None:
+        clock["tree"] = time.time() - started - looked[0]
+        clock["curve"] = looked[0]
+    return params, curve
+
+
+# --- the karne ------------------------------------------------------------------------------
+
+
+def awake_at(feed, index):
+    """Which of `index`'s pairs are awake at every horizon, as tree_data reckons it."""
+    import torch
+
+    minutes = torch.arange(MOST, device=feed.device)
+    return minutes[None, :] <= feed.left[index][:, None]
+
+
+def cuts(feed, rows: np.ndarray, forecaster) -> dict:
+    """From a forecaster's forecasts of the judged sample `rows`: at each horizon, the size its
+    return forecast must reach to be among the STRONGEST; and in each band, the edges of each of
+    its chances' tenths."""
+    import torch
+
+    size = np.full((len(rows), MOST), np.nan)
+    chance = {c: np.full((len(rows), MOST), np.nan) for c in CHANCES}
+    with torch.no_grad():
+        for start, part, index in positions(rows, feed.device):
+            x, _ = feed.inputs.batch(index)
+            awake = awake_at(feed, index)
+            out = forecaster(x)
+            keep = slice(start, start + len(part))
+            size[keep] = (
+                torch.where(awake, out["z"].double().abs(), torch.nan).cpu().numpy()
+            )
+            for c in CHANCES:
+                if c in out:
+                    chance[c][keep] = (
+                        torch.where(awake, out[c].double(), torch.nan).cpu().numpy()
+                    )
+    inner = np.arange(1, TENTHS) / TENTHS
+    return {
+        "strongest": quiet_nan(np.nanquantile, size, 1 - STRONGEST, axis=0),
+        "tenths": {
+            c: np.array(
+                [
+                    quiet_nan(np.nanquantile, chance[c][:, lo - 1 : hi], inner)
+                    for lo, hi in BANDS
+                ]
+            )
+            for c in CHANCES
+            if np.isfinite(chance[c]).any()
+        },
+    }
+
+
+class Karne:
+    """Sums over the awake pairs of each judged day and horizon, from which every measure of the
+    karne follows; and for each chance, in each band and tenth, its pairs, their chances and
+    their ups."""
+
+    def __init__(self, days: int, device):
+        self.days, self.device, self.sums, self.tenths = days, device, {}, {}
+
+    def add(self, key: tuple, day, values) -> None:
+        import torch
+
+        if key not in self.sums:
+            self.sums[key] = torch.zeros(
+                self.days, values.shape[1], dtype=torch.float64, device=self.device
+            )
+        self.sums[key].index_add_(0, day, values)
+
+    def add_tenths(self, key: tuple, band: int, found) -> None:
+        import torch
+
+        if key not in self.tenths:
+            self.tenths[key] = torch.zeros(
+                len(BANDS), TENTHS, 3, dtype=torch.float64, device=self.device
+            )
+        self.tenths[key][band] += found
+
+    def numpy(self) -> tuple[dict, dict]:
+        return (
+            {k: v.cpu().numpy() for k, v in self.sums.items()},
+            {k: v.cpu().numpy() for k, v in self.tenths.items()},
+        )
+
+
+def judged_one(karne: Karne, name: str, out: dict, target: dict, ctx: dict) -> None:
+    """One forecaster's forecasts of a chunk into the karne."""
+    import torch
+    import tree
+
+    awake, y, day = ctx["awake"], ctx["y"], ctx["day"]
+    for v in VALUES:
+        if v in out:
+            f = torch.where(awake, out[v].double(), 0.0)
+            karne.add((name, "f", v), day, f)
+            karne.add((name, "ff", v), day, f * f)
+            karne.add((name, "fy", v), day, f * y[v])
+            karne.add((name, "se", v), day, (f - y[v]) ** 2)
+    for c in CHANCES:
+        if c not in out:
+            continue
+        p = torch.where(awake, out[c].double(), 0.0)
+        karne.add((name, "f", c), day, p)
+        karne.add((name, "ff", c), day, p * p)
+        karne.add((name, "fy", c), day, p * y[c])
+        karne.add((name, "brier", c), day, (p - y[c]) ** 2)
+        edges = ctx["tenths"].get((name, c))
+        for b, (lo, hi) in enumerate(BANDS):
+            if edges is None or not bool(torch.isfinite(edges[b]).all()):
+                continue
+            inside = awake[:, lo - 1 : hi]
+            chances = out[c][:, lo - 1 : hi].double()[inside]
+            ups = target[c][:, lo - 1 : hi][inside]
+            tenth = torch.bucketize(chances, edges[b])
+            found = [
+                torch.zeros(
+                    TENTHS, dtype=torch.float64, device=chances.device
+                ).index_add_(0, tenth, values)
+                for values in (torch.ones_like(chances), chances, ups)
+            ]
+            karne.add_tenths((name, c), b, torch.stack(found, dim=1))
+    if "low" in out:
+        z, low, high = target["z"], out["low"].double(), out["high"].double()
+        karne.add((name, "below"), day, (awake & (z < low)).double())
+        karne.add((name, "above"), day, (awake & (z > high)).double())
+        lost = tree.pinball(z - low, QUANTILES[0]) + tree.pinball(
+            z - high, QUANTILES[1]
+        )
+        karne.add((name, "pinball"), day, torch.where(awake, lost, 0.0))
+    f = out["z"].double()
+    chosen_ = awake & (f != 0) & (f.abs() >= ctx["strongest"][name][None, :])
+    karne.add((name, "signals"), day, chosen_.double())
+    gain = torch.sign(f) * ctx["gross"] - ctx["paid"]
+    karne.add((name, "net"), day, torch.where(chosen_, gain, 0.0))
+
+
+def judged(feed, day: np.ndarray, forecasters: dict, cut: dict, base: dict, log=print):
+    """Every judged row through every forecaster, into a karne. `forecasters` maps a name to a
+    function of the standardised inputs giving tree.forecast's names, chances from 0 to 1; `cut`
+    maps it to its cuts; `base` gives each chance's rate of up at each horizon on the learning
+    rows. Returns the karne's sums and tenths, and the days, as numpy."""
+    import torch
+
+    hs, device = horizons(), feed.device
+    days, where = np.unique(day, return_inverse=True)
+    karne = Karne(len(days), device)
+    position = torch.as_tensor(where, device=device)
+
+    def on(a):
+        return torch.as_tensor(np.asarray(a, dtype=np.float64), device=device)
+
+    rates = {c: on(base[c]) for c in CHANCES}
+    ctx = {
+        "strongest": {name: on(c["strongest"]) for name, c in cut.items()},
+        "tenths": {
+            (name, c): on(edges)
+            for name, found in cut.items()
+            for c, edges in found["tenths"].items()
+        },
+    }
+    started = time.time()
+    with torch.no_grad():
+        for _, _, index in positions(np.arange(feed.count), device, CHUNK // 2):
+            x, _ = feed.inputs.batch(index)
+            target = feed.targets(index, hs)
+            awake = target["awake"] > 0
+            ctx |= {
+                "awake": awake,
+                "day": position[index],
+                "y": {v: torch.where(awake, target[v], 0.0) for v in VALUES + CHANCES},
+                "gross": target["apart"] * 1e4,
+                "paid": feed.cost[index].double()[:, None],
+            }
+            karne.add(("n",), ctx["day"], awake.double())
+            for v in VALUES + CHANCES:
+                karne.add(("y", v), ctx["day"], ctx["y"][v])
+                karne.add(("yy", v), ctx["day"], ctx["y"][v] ** 2)
+            for c in CHANCES:
+                missed = torch.where(awake, (rates[c][None, :] - ctx["y"][c]) ** 2, 0.0)
+                karne.add(("base", "brier", c), ctx["day"], missed)
+            for name, forecaster in forecasters.items():
+                judged_one(karne, name, forecaster(x), target, ctx)
+    log(f"  the karne: {feed.count:,} rows judged ({time.time() - started:.0f} s)")
+    sums, tenths = karne.numpy()
+    return sums, tenths, days
+
+
+# --- the measures, from the karne's sums ----------------------------------------------------
+
+
+def per_day_correlation(s: dict, name: str, v: str) -> np.ndarray:
+    """Each day's correlation of `name`'s forecast of v with v at each horizon, about the means
+    of all the pairs at that horizon, as skill.daily_correlation takes it: NaN for a day with
+    fewer than two pairs, or with a forecast or a target that does not vary about those means."""
+    n = s[("n",)]
+    f, ff, fy = (s[(name, k, v)] for k in ("f", "ff", "fy"))
+    y, yy = s[("y", v)], s[("yy", v)]
+    total = n.sum(axis=0)
+    fm, ym = ratio(f.sum(axis=0), total), ratio(y.sum(axis=0), total)
+    cov = fy - fm * y - ym * f + n * fm * ym
+    vf = ff - 2 * fm * f + n * fm**2
+    vy = yy - 2 * ym * y + n * ym**2
+    ok = (n >= 2) & (vf > 0) & (vy > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(ok, cov / np.sqrt(np.where(ok, vf * vy, 1.0)), np.nan)
+
+
+def loss_key(name: str, spec: str) -> tuple:
+    """Where a forecaster's loss of a specialist is summed: the square error of a value, the
+    Brier score of a chance, the pinball loss of the range."""
+    if spec == "range":
+        return (name, "pinball")
+    if spec in CHANCES:
+        return (name, "brier", spec)
+    return (name, "se", spec)
+
+
+def by_horizon(per_day: np.ndarray) -> dict:
+    """At each horizon, the mean over the days, its t and the days counted."""
+    found = [skill.mean_and_t(per_day[:, j]) for j in range(per_day.shape[1])]
+    return {k: [f[k] for f in found] for k in ("mean", "t", "n")}
+
+
+def by_band(per_day: np.ndarray) -> list[dict]:
+    """In each band: each day's mean over the band's horizons, then their mean and its t."""
+    return [
+        skill.mean_and_t(quiet_nan(np.nanmean, per_day[:, lo - 1 : hi], axis=1))
+        for lo, hi in BANDS
+    ]
+
+
+def band_means(values: np.ndarray) -> list[float]:
+    """Each band's mean of values given at each horizon, NaNs left out."""
+    return [float(quiet_nan(np.nanmean, values[lo - 1 : hi])) for lo, hi in BANDS]
+
+
+def clustered(net: np.ndarray, signals: np.ndarray, days: int) -> dict:
+    """skill.clustered_mean from each day's sum and count: the mean return a signal, its t with
+    the days as clusters, and the signals a day."""
+    n = float(signals.sum())
+    if n < 2:
+        return {
+            "net": math.nan,
+            "t": math.nan,
+            "signals_a_day": n / days if days else math.nan,
+        }
+    mean = float(net.sum()) / n
+    se = math.sqrt(float(((net - signals * mean) ** 2).sum())) / n
+    return {
+        "net": mean,
+        "t": mean / se if se > 0 else math.nan,
+        "signals_a_day": n / days,
+    }
+
+
+def margin(s: dict, a: str, b: str, spec: str, measure: str) -> dict:
+    """`a`'s margin over `b`, day by day, at each horizon and in each band: in each day's
+    correlation (a's less b's) or in each day's loss (b's less a's), so that above zero `a` is
+    the better."""
+    if measure == "corr":
+        per_day = per_day_correlation(s, a, spec) - per_day_correlation(s, b, spec)
+    else:
+        n = s[("n",)]
+        per_day = ratio(s[loss_key(b, spec)], n) - ratio(s[loss_key(a, spec)], n)
+    return by_horizon(per_day) | {"bands": by_band(per_day)}
+
+
+def tenths_of(found: np.ndarray) -> list[dict]:
+    """Each band's tenths: their pairs, the mean chance and how often up came; and the band's
+    largest gap between the two."""
+    out = []
+    for band in found:
+        pairs, chance, came = (
+            band[:, 0],
+            ratio(band[:, 1], band[:, 0]),
+            ratio(band[:, 2], band[:, 0]),
+        )
+        gaps = np.abs(chance - came)
+        out.append(
+            {
+                "pairs": pairs.tolist(),
+                "chance": chance.tolist(),
+                "came": came.tolist(),
+                "gap": float(quiet_nan(np.nanmax, gaps))
+                if np.isfinite(gaps).any()
+                else math.nan,
+            }
+        )
+    return out
+
+
+def forecaster_summary(s: dict, tenths: dict, name: str) -> dict:
+    """Every measure of one forecaster at each horizon and in each band."""
+    n = s[("n",)]
+    total = n.sum(axis=0)
+    days = n.shape[0]
+    out = {}
+    for v in VALUES:
+        if (name, "f", v) not in s:
+            continue
+        corr = per_day_correlation(s, name, v)
+        loss = ratio(s[(name, "se", v)].sum(axis=0), total)
+        out[v] = {
+            "corr": by_horizon(corr),
+            "corr_bands": by_band(corr),
+            "loss": loss.tolist(),
+            "loss_bands": band_means(loss),
+        }
+    for c in CHANCES:
+        if (name, "brier", c) not in s:
+            continue
+        corr = per_day_correlation(s, name, c)
+        loss = ratio(s[(name, "brier", c)].sum(axis=0), total)
+        out[c] = {
+            "corr": by_horizon(corr),
+            "corr_bands": by_band(corr),
+            "loss": loss.tolist(),
+            "loss_bands": band_means(loss),
+        }
+        if (name, c) in tenths:
+            out[c]["tenths"] = tenths_of(tenths[(name, c)])
+    if (name, "pinball") in s:
+        shares = {}
+        for side in ("below", "above"):
+            shares[side] = ratio(s[(name, side)].sum(axis=0), total).tolist()
+            shares[f"{side}_bands"] = [
+                float(
+                    s[(name, side)][:, lo - 1 : hi].sum()
+                    / max(total[lo - 1 : hi].sum(), 1)
+                )
+                for lo, hi in BANDS
+            ]
+        loss = ratio(s[(name, "pinball")].sum(axis=0), total)
+        out["range"] = shares | {"loss": loss.tolist(), "loss_bands": band_means(loss)}
+    net, signals = s[(name, "net")], s[(name, "signals")]
+    each = [clustered(net[:, j], signals[:, j], days) for j in range(MOST)]
+    out["strongest"] = {
+        k: [e[k] for e in each] for k in ("net", "t", "signals_a_day")
+    } | {
+        "bands": [
+            clustered(
+                net[:, lo - 1 : hi].sum(axis=1),
+                signals[:, lo - 1 : hi].sum(axis=1),
+                days,
+            )
+            for lo, hi in BANDS
+        ]
+    }
+    return out
+
+
+# How a specialist beats its ruler: in each day's correlation where the edge is small and a
+# forecast's own noise would decide a loss; elsewhere in its loss. Against the rate of up, which
+# does not vary, in the Brier score.
+MARK = {"z": "corr", "up": "corr", "market_move": "corr", "market_up": "corr"}
+SPECS = ("z", "up", "size", "worst", "best", "range")
+MARKET_SPECS = ("market_move", "market_up", "market_size", "market_worst")
+
+
+def karne_of(
+    s: dict, tenths: dict, names: list[str], pairs: list[tuple[str, str]]
+) -> dict:
+    """The karne: every forecaster's measures, and each pair's margins (`a` over `b`) for each
+    specialist both have, with each horizon's mark: 1 where `a` beats `b` at a t of PROOF, -1
+    where it loses at that t, 0 between."""
+    n = s[("n",)]
+    out = {
+        "days": int(n.shape[0]),
+        "pairs": n.sum(axis=0).tolist(),
+        "forecasters": {name: forecaster_summary(s, tenths, name) for name in names},
+        "base": {},
+        "margins": {},
+    }
+    total = n.sum(axis=0)
+    for c in CHANCES:
+        loss = ratio(s[("base", "brier", c)].sum(axis=0), total)
+        out["base"][c] = {"loss": loss.tolist(), "loss_bands": band_means(loss)}
+    for a, b in pairs:
+        found = {}
+        for spec in SPECS + MARKET_SPECS:
+            if loss_key(a, spec) not in s or loss_key(b, spec) not in s:
+                continue
+            measure = "loss" if b == "base" else MARK.get(spec, "loss")
+            m = margin(s, a, b, spec, measure)
+            t = np.array(m["t"], dtype=float)
+            m["mark"] = np.where(t >= PROOF, 1, np.where(t <= -PROOF, -1, 0)).tolist()
+            m["measure"] = measure
+            found[spec] = m
+        out["margins"][f"{a} over {b}"] = found
+    return out
+
+
+def verdict(karne: dict) -> dict:
+    """The placebo's verdict on random walks: no direction measure may reach |t| PLACEBO_T in
+    any band. For the tree and the ruler: each day's correlation with what came of the return,
+    the direction, QQQ's move and QQQ's direction; the strongest 1%'s return after their cost,
+    on the earning side. And the tree's margins over the ruler in the return's and the
+    direction's correlation. A t that is not a number has not reached.
+
+    A loss is not asked: a forecast's own noise adds to its loss every day, so a noisier
+    forecaster loses to a quieter one by a steady margin even where nothing can be known."""
+    f, m = karne["forecasters"], karne["margins"]
+    checks = []
+    for name in ("tree", "ruler"):
+        for spec in ("z", "up", "market_move", "market_up"):
+            for band, found in zip(BANDS, f[name][spec]["corr_bands"], strict=True):
+                checks.append(
+                    (
+                        f"{name}, {spec}, each day's correlation, {label(band)}",
+                        found["t"],
+                        2,
+                    )
+                )
+        for band, found in zip(BANDS, f[name]["strongest"]["bands"], strict=True):
+            checks.append(
+                (f"{name}, the strongest 1% after cost, {label(band)}", found["t"], 1)
+            )
+    for spec in ("z", "up"):
+        for band, found in zip(BANDS, m["tree over ruler"][spec]["bands"], strict=True):
+            checks.append((f"tree over ruler, {spec}, {label(band)}", found["t"], 2))
+    finite = [c for c in checks if c[1] is not None and math.isfinite(c[1])]
+    reached = [c for c in finite if (abs(c[1]) if c[2] == 2 else c[1]) >= PLACEBO_T]
+    largest = max(finite, key=lambda c: abs(c[1]), default=("none", math.nan, 2))
+    return {
+        "passed": not reached,
+        "reached": [[c[0], c[1]] for c in reached],
+        "largest": [largest[0], largest[1]],
+        "checked": len(checks),
+    }
+
+
+def label(band) -> str:
+    lo, hi = band
+    return f"{lo}-{hi} min"
+
+
+# --- the runs -------------------------------------------------------------------------------
+
+
+def tables(data: Path, source: str, years, days: int | None = None):
+    """tree_data.load's rows of `years`, their curve and costs; with `days`, each year's first
+    sessions only. Whole days are kept, so each session's rows stay together."""
+    net, curve, cost = tree_data.load(data, source, years)
+    if days is None:
+        return net, curve, cost
+    keep = np.zeros(len(net["day"]), dtype=bool)
+    for year in years:
+        inside = (net["day"] >= date(year, 1, 1).toordinal()) & (
+            net["day"] < date(year + 1, 1, 1).toordinal()
+        )
+        keep |= np.isin(net["day"], np.unique(net["day"][inside])[:days])
+    return (
+        {k: v[keep] for k, v in net.items()},
+        {k: v[keep] for k, v in curve.items()},
+        cost[keep],
+    )
+
+
+def years_of(day: np.ndarray) -> np.ndarray:
+    """Each row's year, from its session's date as an ordinal."""
+    days, where = np.unique(day, return_inverse=True)
+    return np.array([date.fromordinal(int(d)).year for d in days], dtype=np.int64)[
+        where
+    ]
+
+
+def feeds(learn_tables, judge_tables):
+    """The learning and judged rows on the device, both standardised on the learning rows."""
+    learn_net, learn_curve, learn_cost = learn_tables
+    judge_net, judge_curve, judge_cost = judge_tables
+    device = net_harness.device()
+    mean, scale = net_harness.standardisation(learn_net, device)
+    unit = tree_data.market_unit(learn_curve, np.arange(len(learn_curve["o"])))
+    learn = tree_data.TreeRows(
+        learn_net, learn_curve, mean, scale, learn_cost, unit, device
+    )
+    judge = tree_data.TreeRows(
+        judge_net, judge_curve, mean, scale, judge_cost, unit, device
+    )
+    return learn, judge
+
+
+def screened(
+    learn_tables, judge_tables, epochs: int = EPOCHS, log=print
+) -> tuple[dict, dict]:
+    """The screen on rows already loaded: the ruler and the tree learned on the first, their
+    karne on the second. Returns the record, and what was learned: the tree's parameters and
+    the ruler's arrays."""
+    checked_bands()
+    gpu_peak(net_harness.device(), reset=True)
+    timing, started = {}, time.time()
+    learn, judge = feeds(learn_tables, judge_tables)
+    timing["load"] = time.time() - started
+    log(
+        f"  {learn.count:,} learning rows and {judge.count:,} judged rows on {learn.device}"
+    )
+    arrays, choice, rows = learned_ruler(
+        learn, years_of(learn_tables[0]["day"]), log, timing
+    )
+    ruler = Ruler(arrays, learn.device)
+    picked = sample(judge.count, SAMPLE)
+    params, curve = learned_tree(learn, judge, picked, epochs, log, timing)
+    began = time.time()
+    forecasters = {"tree": tree_forecaster(params), "ruler": ruler.forecast}
+    reference = sample_losses(judge, picked, as_logits(ruler.forecast))
+    cut = {name: cuts(judge, picked, f) for name, f in forecasters.items()}
+    timing["cuts"] = time.time() - began
+    began = time.time()
+    base = {c: arrays[f"base_{c}"] for c in CHANCES}
+    sums, tenths, _ = judged(judge, judge_tables[0]["day"], forecasters, cut, base, log)
+    timing["karne"] = time.time() - began
+    peaked = gpu_peak(learn.device)
+    record = {
+        "settings": settings(epochs),
+        "rows": {"learning": learn.count, "judged": judge.count},
+        "ruler": {
+            "choice": choice,
+            "rows": {k: v.tolist() for k, v in rows.items()},
+            "low": arrays["low"].tolist(),
+            "high": arrays["high"].tolist(),
+        },
+        "curve": curve,
+        "ruler_loss": reference,
+        "cuts": {
+            name: {"strongest": c["strongest"].tolist()} for name, c in cut.items()
+        },
+        "karne": karne_of(
+            sums,
+            tenths,
+            ["tree", "ruler"],
+            [("tree", "ruler"), ("tree", "base"), ("ruler", "base")],
+        ),
+        "timing": timing,
+        "gpu_peak_gb": peaked,
+    }
+    return record, {"params": params, "arrays": arrays}
+
+
+def gpu_peak(device, reset: bool = False) -> float | None:
+    """The most memory taken on the GPU `device` since the last reset, in GB; None on the
+    CPU."""
+    import torch
+
+    if device.type != "cuda":
+        return None
+    if reset:
+        torch.cuda.reset_peak_memory_stats(device)
+    return torch.cuda.max_memory_allocated(device) / 2**30
+
+
+def settings(epochs: int) -> dict:
+    return {
+        "learn": list(LEARN_YEARS),
+        "judge": JUDGE_YEAR,
+        "seed": SEED,
+        "epochs": epochs,
+        "decay": DECAY,
+        "bands": [list(b) for b in BANDS],
+        "penalties": list(PENALTIES),
+        "strongest": STRONGEST,
+        "sample": SAMPLE,
+    }
+
+
+def blind_screened(learn_tables, judge_tables, kept: dict, log=print) -> dict:
+    """The tree learned again without QQQ's moves, judged beside the screen's tree and ruler,
+    `kept` as the screen learned them."""
+    started = time.time()
+    learn, judge = feeds(learn_tables, judge_tables)
+    ruler = Ruler(kept["arrays"], learn.device)
+    picked = sample(judge.count, SAMPLE)
+    params, curve = learned_tree(
+        WithoutQQQ(learn), WithoutQQQ(judge), picked, EPOCHS, log
+    )
+    forecasters = {
+        "tree": tree_forecaster(kept["params"]),
+        "without QQQ": tree_forecaster(params, blind=True),
+        "ruler": ruler.forecast,
+    }
+    cut = {name: cuts(judge, picked, f) for name, f in forecasters.items()}
+    base = {c: kept["arrays"][f"base_{c}"] for c in CHANCES}
+    sums, tenths, _ = judged(judge, judge_tables[0]["day"], forecasters, cut, base, log)
+    return {
+        "settings": settings(EPOCHS),
+        "curve": curve,
+        "karne": karne_of(
+            sums,
+            tenths,
+            list(forecasters),
+            [("without QQQ", "tree"), ("without QQQ", "ruler"), ("tree", "ruler")],
+        ),
+        "timing": {"all": time.time() - started},
+        "params": params,
+    }
+
+
+# --- what is kept between runs --------------------------------------------------------------
+
+
+def fingerprint(folder: Path = HERE) -> dict:
+    """Each file of CODE's SHA-256, or None for one not written yet."""
+    return {
+        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+        if (folder / name).exists()
+        else None
+        for name in CODE
+    }
+
+
+def changed(record: dict, code: dict) -> list[str]:
+    return [name for name in code if record.get("code", {}).get(name) != code[name]]
+
+
+def latest(folder: Path, prefix: str) -> Path | None:
+    found = sorted(folder.glob(f"{prefix}-*.json"))
+    return found[-1] if found else None
+
+
+def refusal(folder: Path, command: str, code: dict) -> str | None:
+    """Why `command` may not run yet, or None. The screen waits for a placebo that passed on
+    today's code; `without-qqq` for that and a screen on today's code, whose tree and ruler are
+    kept."""
+    placebo = folder / "placebo.json"
+    if not placebo.exists():
+        return "run the placebo first"
+    record = json.loads(placebo.read_text())
+    if not record["verdict"]["passed"]:
+        return "the placebo failed; nothing runs on real prices until it passes"
+    if changed(record, code):
+        return (
+            f"the placebo ran on other code ({', '.join(changed(record, code))} changed "
+            "since); run the placebo again"
+        )
+    if command == "screen":
+        return None
+    last = latest(folder, "screen")
+    if last is None:
+        return "run the screen first"
+    record = json.loads(last.read_text())
+    if changed(record, code):
+        return (
+            f"the screen ran on other code ({', '.join(changed(record, code))} changed "
+            "since); run the screen again"
+        )
+    ruler = folder / "ruler.npz"
+    if not (folder / "tree.pt").exists() or not ruler.exists():
+        return "the screen's tree and ruler are missing; run the screen again"
+    with np.load(ruler) as stored:
+        if str(stored["stamp"]) != record["run_utc"]:
+            return "the ruler kept is not the latest screen's; run the screen again"
+    return None
+
+
+def keep(folder: Path, stamp: str, learned: dict) -> None:
+    """The screen's tree and ruler, for `without-qqq`."""
+    import torch
+
+    folder.mkdir(parents=True, exist_ok=True)
+    params = {k: v.detach().cpu() for k, v in learned["params"].items()}
+    torch.save({"stamp": stamp, "params": params}, folder / "tree.pt")
+    np.savez(folder / "ruler.npz", stamp=np.array(stamp), **learned["arrays"])
+
+
+def kept(folder: Path, stamp: str, device) -> dict:
+    """The tree and the ruler the screen of `stamp` kept."""
+    import torch
+
+    found = torch.load(folder / "tree.pt", weights_only=True)
+    if found["stamp"] != stamp:
+        raise SystemExit(
+            "the tree kept is not the latest screen's; run the screen again"
+        )
+    with np.load(folder / "ruler.npz") as stored:
+        arrays = {k: stored[k] for k in stored.files if k != "stamp"}
+    return {
+        "params": {k: v.to(device) for k, v in found["params"].items()},
+        "arrays": arrays,
+    }
+
+
+def write(folder: Path, name: str, record: dict) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.json").write_text(json.dumps(net_harness.plain(record)))
+    path = folder / "screen.html"
+    path.write_text(page(folder))
+    return path
+
+
+def estimated(t: dict, rows: dict, full: dict, epochs: int) -> float:
+    """A full screen's seconds, from a smaller run's: each step by what it reads. The fits are
+    the same whatever the rows; the range and the samples read a set number of rows; the rest
+    go with the rows, and the tree's learning and losses with the epochs too."""
+    learning = full["learning"] / rows["learning"]
+    judged = full["judged"] / rows["judged"]
+    sampled = SAMPLE / min(SAMPLE, rows["judged"])
+    ranged = min(RANGE_SAMPLE, full["learning"]) / min(RANGE_SAMPLE, rows["learning"])
+    each = EPOCHS / epochs
+    return (
+        t["load"]
+        * (full["learning"] + full["judged"])
+        / (rows["learning"] + rows["judged"])
+        + (t["moments"] + t["choice"]) * learning
+        + t["fits"]
+        + t["range"] * ranged
+        + t["tree"] * learning * each
+        + t["curve"] * sampled * each
+        + t["cuts"] * sampled
+        + t["karne"] * judged
+    )
+
+
+def smoke(data: Path, log=print) -> dict:
+    """Every step on the random walks' first SMOKE_DAYS sessions of each year, one epoch, timed;
+    and how long a full screen would take, from the rows each step reads."""
+    began = time.time()
+    learn_tables = tables(data, "random", LEARN_YEARS, SMOKE_DAYS)
+    judge_tables = tables(data, "random", (JUDGE_YEAR,), SMOKE_DAYS)
+    read = time.time() - began  # the whole years are read, as in a full screen
+    record, _ = screened(learn_tables, judge_tables, epochs=1, log=log)
+    every = net_data.manifest(data, "random")
+    full = {
+        "learning": sum(every[str(y)]["rows"] for y in LEARN_YEARS),
+        "judged": every[str(JUDGE_YEAR)]["rows"],
+    }
+    t, rows = record["timing"], record["rows"]
+    estimate = read + estimated(t, rows, full, 1)
+    finite = all(
+        all(math.isfinite(x) for x in record["ruler"][side]) for side in ("low", "high")
+    )
+    log(
+        f"smoke: {rows['learning']:,} learning and {rows['judged']:,} judged rows; "
+        f"read {read:.0f} s, "
+        + ", ".join(f"{k} {v:.1f} s" for k, v in t.items())
+        + f"; a full screen about {estimate / 60:.0f} min; the ruler's range "
+        + ("finite" if finite else "NOT finite")
+        + (
+            ""
+            if record["gpu_peak_gb"] is None
+            else f"; GPU peak {record['gpu_peak_gb']:.1f} GB"
+        )
+    )
+    return record | {"estimate_s": estimate}
+
+
+# --- the page -------------------------------------------------------------------------------
+
+NAMES = {
+    "z": "return (Getiri)",
+    "up": "direction (Yön)",
+    "size": "size (Büyüklük)",
+    "worst": "worst moment (En kötü an)",
+    "best": "best moment (En iyi an)",
+    "range": "range (Aralık)",
+    "market_move": "QQQ's move",
+    "market_up": "QQQ's direction",
+    "market_size": "QQQ's size",
+    "market_worst": "QQQ's worst moment",
+}
+MEASURED = {"corr": "each day's correlation", "loss": "its loss"}
+
+CHART_STYLE = """:root { --blue-strong: #256abf; --blue-weak: #86b6ef; --red-strong: #c93a3a;
+  --red-weak: #ec8f8c; --even: #f0efec; --empty: #fcfcfb; --line: #2a78d6; --axis: #c3c2b7; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --blue-strong: #5598e7;
+  --blue-weak: #184f95; --red-strong: #e66767; --red-weak: #8f3533; --even: #383835;
+  --empty: #1a1a19; --line: #3987e5; --axis: #383835; } }
+:root[data-theme="dark"] { --blue-strong: #5598e7; --blue-weak: #184f95; --red-strong: #e66767;
+  --red-weak: #8f3533; --even: #383835; --empty: #1a1a19; --line: #3987e5; --axis: #383835; }
+svg text { fill: var(--muted); font-size: 11px; }
+.strip rect.cell:hover { stroke: var(--text); stroke-width: 1px; }
+.key { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--secondary);
+  margin: 6px 0 12px; }
+.key span::before { content: ""; display: inline-block; width: 12px; height: 12px;
+  border-radius: 3px; margin-right: 6px; vertical-align: -2px; background: var(--swatch); }
+#tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--text);
+  border: 1px solid var(--grid); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+  display: none; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+#tip b { font-size: 13px; }
+details { margin: 8px 0; }"""
+
+TIP_SCRIPT = """<div id=tip></div><script>
+(() => {
+  const tip = document.getElementById("tip");
+  function show(event, lines) {
+    tip.replaceChildren();
+    lines.forEach((line, i) => {
+      const row = document.createElement(i === 0 ? "b" : "div");
+      row.textContent = line;
+      tip.appendChild(row);
+    });
+    tip.style.display = "block";
+    tip.style.left = Math.min(event.clientX + 12, window.innerWidth - 240) + "px";
+    tip.style.top = event.clientY + 12 + "px";
+  }
+  document.querySelectorAll("[data-tip]").forEach((mark) => {
+    const lines = mark.getAttribute("data-tip").split("|");
+    mark.addEventListener("pointermove", (event) => show(event, lines));
+    mark.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+    mark.addEventListener("focus", (event) => {
+      const box = mark.getBoundingClientRect();
+      show({clientX: box.right, clientY: box.bottom}, lines);
+    });
+    mark.addEventListener("blur", () => { tip.style.display = "none"; });
+  });
+})();
+</script>"""
+
+
+def signed(x, digits: int = 3) -> str:
+    return net_harness.signed(x, digits)
+
+
+def with_t(found: dict, digits: int = 4) -> str:
+    return f"{signed(found['mean'], digits)} ({signed(found['t'], 1)})"
+
+
+def x_of(h: float, width: float) -> float:
+    """Where horizon h stands across a chart `width` wide: evenly in log h, as the tree sees
+    horizons."""
+    return width * math.log(h) / math.log(MOST + 0.5)
+
+
+def strip_svg(margins: dict, specs, title: str) -> str:
+    """A row a specialist, a cell a horizon, coloured by the margin's t: blue where the first
+    beats the second at a t of PROOF, red where it loses, grey between."""
+    width, row, left = 760.0, 22, 190
+    rows = [s for s in specs if s in margins]
+    height = row * len(rows) + 28
+    parts = [
+        (
+            f'<svg class=strip viewBox="0 0 {left + width + 10:.0f} {height}" width="100%" '
+            f'role=img aria-label="{html.escape(title)}">'
+        )
+    ]
+    for i, spec in enumerate(rows):
+        m, y = margins[spec], i * row
+        parts.append(
+            f'<text x="{left - 8}" y="{y + 15}" text-anchor=end>{html.escape(NAMES[spec])}</text>'
+        )
+        for j in range(MOST):
+            h, t, mean = j + 1, m["t"][j], m["mean"][j]
+            x0 = left + (x_of(h - 0.5, width) if h > 1 else 0.0)
+            x1 = left + x_of(h + 0.5, width)
+            if t is None or not math.isfinite(t):
+                colour = "var(--empty)"
+            elif t >= PLACEBO_T:
+                colour = "var(--blue-strong)"
+            elif t >= PROOF:
+                colour = "var(--blue-weak)"
+            elif t <= -PLACEBO_T:
+                colour = "var(--red-strong)"
+            elif t <= -PROOF:
+                colour = "var(--red-weak)"
+            else:
+                colour = "var(--even)"
+            tip = (
+                f"KUTBIT-{h}, {NAMES[spec]}|margin {signed(mean, 4)}, t {signed(t, 1)}"
+            )
+            parts.append(
+                f'<rect class=cell x="{x0:.2f}" y="{y + 2}" width="{max(x1 - x0, 0.6):.2f}" '
+                f'height="{row - 4}" fill="{colour}" data-tip="{html.escape(tip)}"/>'
+            )
+    for h in (1, 5, 15, 30, 60, 120, MOST):
+        x = left + x_of(h, width) if h > 1 else left
+        parts.append(
+            f'<text x="{x:.1f}" y="{height - 6}" text-anchor=middle>{h}</text>'
+        )
+    parts.append("</svg>")
+    key = (
+        "<div class=key>"
+        "<span style='--swatch: var(--blue-strong)'>ahead, t ≥ 3</span>"
+        "<span style='--swatch: var(--blue-weak)'>ahead, t ≥ 2</span>"
+        "<span style='--swatch: var(--even)'>neither, |t| &lt; 2</span>"
+        "<span style='--swatch: var(--red-weak)'>behind, t ≤ −2</span>"
+        "<span style='--swatch: var(--red-strong)'>behind, t ≤ −3</span>"
+        "</div>"
+    )
+    return "".join(parts) + key
+
+
+def curve_svg(curve: list[dict], reference: dict) -> str:
+    """The tree's loss on the judged sample after each epoch, one line, and the ruler's as a
+    level beside it."""
+    if not curve:
+        return ""
+    totals = [sum(epoch.values()) for epoch in curve]
+    level = sum(reference.values()) if reference else math.nan
+    values = totals + ([level] if math.isfinite(level) else [])
+    low, high = min(values), max(values)
+    pad = (high - low) * 0.1 or 1e-6
+    low, high = low - pad, high + pad
+    width, height, left, bottom = 600.0, 180.0, 64, 24
+
+    def x(i):
+        return left + (width - left - 10) * (i / max(len(totals) - 1, 1))
+
+    def y(v):
+        return 8 + (height - bottom - 8) * (1 - (v - low) / (high - low))
+
+    points = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(totals))
+    parts = [
+        (
+            f'<svg viewBox="0 0 {width:.0f} {height:.0f}" width="100%" role=img '
+            'aria-label="the tree\'s loss on the judged sample by epoch">'
+        ),
+        (
+            f'<line x1="{left}" x2="{width - 10}" y1="{height - bottom}" '
+            f'y2="{height - bottom}" stroke="var(--axis)" stroke-width=1 />'
+        ),
+    ]
+    for v in (low + pad, high - pad):
+        parts.append(
+            f'<text x="{left - 6}" y="{y(v) + 4:.1f}" text-anchor=end>{v:.4f}</text>'
+        )
+    if math.isfinite(level):
+        parts.append(
+            f'<line x1="{left}" x2="{width - 10}" y1="{y(level):.1f}" y2="{y(level):.1f}" '
+            'stroke="var(--muted)" stroke-width=1 />'
+            f'<text x="{width - 12}" y="{y(level) - 4:.1f}" text-anchor=end>the ruler</text>'
+        )
+    parts.append(
+        f'<polyline points="{points}" fill=none stroke="var(--line)" stroke-width=2 '
+        "stroke-linejoin=round stroke-linecap=round />"
+    )
+    for i, v in enumerate(totals):
+        tip = f"epoch {i + 1}|the tree's loss {v:.5f}" + (
+            f"|the ruler's {level:.5f}" if math.isfinite(level) else ""
+        )
+        parts.append(
+            f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r=4 fill="var(--line)" '
+            f'stroke="var(--surface)" stroke-width=2 tabindex=0 data-tip="{html.escape(tip)}"/>'
+            f'<text x="{x(i):.1f}" y="{height - 6}" text-anchor=middle>{i + 1}</text>'
+        )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def karne_table(margins: dict, specs) -> str:
+    head = ["specialist", "measured by", "ahead", "neither", "behind"]
+    head += [label(b) for b in BANDS]
+    rows = []
+    for spec in specs:
+        if spec not in margins:
+            continue
+        m = margins[spec]
+        marks = [
+            x
+            for x, t in zip(m["mark"], m["t"], strict=True)
+            if t is not None and math.isfinite(t)
+        ]
+        rows.append(
+            [
+                NAMES[spec],
+                MEASURED[m["measure"]],
+                str(marks.count(1)),
+                str(marks.count(0)),
+                str(marks.count(-1)),
+                *(with_t(band) for band in m["bands"]),
+            ]
+        )
+    return costs.table_html(head, rows, numeric_from=2)
+
+
+def measures_table(karne: dict, names: list[str]) -> str:
+    """Each forecaster's measure of each specialist, in each band."""
+    head = ["specialist", "forecaster", *(label(b) for b in BANDS)]
+    rows = []
+    f = karne["forecasters"]
+    for spec in SPECS + MARKET_SPECS:
+        for name in names:
+            mine = f[name].get(spec)
+            if mine is None:
+                continue
+            if spec in VALUES:
+                rows.append(
+                    [
+                        NAMES[spec],
+                        f"{name}: each day's corr.",
+                        *(with_t(b) for b in mine["corr_bands"]),
+                    ]
+                )
+                rows.append(
+                    [
+                        NAMES[spec],
+                        f"{name}: square error",
+                        *(f"{v:.4f}" for v in mine["loss_bands"]),
+                    ]
+                )
+            elif spec in CHANCES:
+                rows.append(
+                    [
+                        NAMES[spec],
+                        f"{name}: each day's corr.",
+                        *(with_t(b) for b in mine["corr_bands"]),
+                    ]
+                )
+                rows.append(
+                    [
+                        NAMES[spec],
+                        f"{name}: Brier",
+                        *(f"{v:.5f}" for v in mine["loss_bands"]),
+                    ]
+                )
+            else:
+                rows.append(
+                    [
+                        NAMES[spec],
+                        f"{name}: pinball",
+                        *(f"{v:.4f}" for v in mine["loss_bands"]),
+                    ]
+                )
+                rows.append(
+                    [
+                        NAMES[spec],
+                        f"{name}: below / above",
+                        *(
+                            f"{lo:.1%} / {hi:.1%}"
+                            for lo, hi in zip(
+                                mine["below_bands"], mine["above_bands"], strict=True
+                            )
+                        ),
+                    ]
+                )
+        if spec in CHANCES and spec in karne["base"]:
+            rows.append(
+                [
+                    NAMES[spec],
+                    "rate of up: Brier",
+                    *(f"{v:.5f}" for v in karne["base"][spec]["loss_bands"]),
+                ]
+            )
+    return costs.table_html(head, rows, numeric_from=2)
+
+
+def strongest_table(karne: dict, names: list[str]) -> str:
+    head = ["forecaster", *(label(b) for b in BANDS)]
+    rows = []
+    for name in names:
+        bands = karne["forecasters"][name]["strongest"]["bands"]
+        rows.append(
+            [
+                name,
+                *(
+                    f"{signed(b['net'], 2)} bps ({signed(b['t'], 1)}), {b['signals_a_day']:.0f}/day"
+                    for b in bands
+                ),
+            ]
+        )
+    return costs.table_html(head, rows)
+
+
+def tenths_table(karne: dict, name: str, c: str) -> str:
+    found = karne["forecasters"][name].get(c, {}).get("tenths")
+    if not found:
+        return ""
+    head = ["band", *(f"tenth {i + 1}" for i in range(TENTHS)), "largest gap"]
+    rows = []
+    for band, t in zip(BANDS, found, strict=True):
+        cells = [
+            "—" if not math.isfinite(ch) else f"{ch:.3f} → {came:.3f}"
+            for ch, came in zip(t["chance"], t["came"], strict=True)
+        ]
+        rows.append(
+            [label(band), *cells, f"{t['gap']:.3f}" if math.isfinite(t["gap"]) else "—"]
+        )
+    return costs.table_html(head, rows)
+
+
+def horizon_table(margins: dict, specs) -> str:
+    """Every horizon's margins and t, the strip as a table."""
+    present = [s for s in specs if s in margins]
+    head = ["horizon", *(NAMES[s] for s in present)]
+    rows = [
+        [
+            str(h),
+            *(
+                f"{signed(margins[s]['mean'][h - 1], 4)} ({signed(margins[s]['t'][h - 1], 1)})"
+                for s in present
+            ),
+        ]
+        for h in horizons()
+    ]
+    return (
+        "<details><summary>Every horizon, as a table</summary>"
+        + costs.table_html(head, rows)
+        + "</details>"
+    )
+
+
+def choice_table(choice: dict) -> str:
+    head = ["ridge", *(label(b) for b in BANDS)]
+    rows = [
+        [NAMES[name], *(f"{kept['penalty']:g}" for kept in bands)]
+        for kind in choice.values()
+        for name, bands in kind.items()
+    ]
+    return costs.table_html(head, rows)
+
+
+def screen_section(record: dict, title: str) -> list[str]:
+    k = record["karne"]
+    margins = k["margins"]["tree over ruler"]
+    days = k["days"]
+    out = [
+        f"<h2>{html.escape(title)}</h2>",
+        (
+            f"<p class=note>Learned on {record['settings']['learn'][0]}-"
+            f"{record['settings']['learn'][-1]}, judged on {record['settings']['judge']}: "
+            f"{record['rows']['judged']:,} rows on {days} days. Seed {record['settings']['seed']}, "
+            f"{record['settings']['epochs']} epochs, decay {record['settings']['decay']:g}. "
+            "A t is in brackets; a specialist is ahead of its ruler where its margin, day by "
+            f"day, reaches a t of {PROOF:g}.</p>"
+        ),
+        "<h3>The karne: each horizon KUTBIT against its ruler</h3>",
+        strip_svg(margins, SPECS, "the tree's specialists against their rulers"),
+        karne_table(margins, SPECS),
+        horizon_table(margins, SPECS),
+        "<h3>Does it pay? The strongest 1% of the return's forecasts, after their own cost</h3>",
+        strongest_table(k, ["tree", "ruler"]),
+        "<h3>The direction's chances: in each tenth, the chance said → how often up came</h3>",
+        tenths_table(k, "tree", "up"),
+        "<p class=note>The ruler's:</p>",
+        tenths_table(k, "ruler", "up"),
+        "<h3>Every measure, band by band</h3>",
+        measures_table(k, ["tree", "ruler"]),
+        "<h3>The market expert against its rulers (information only)</h3>",
+        strip_svg(margins, MARKET_SPECS, "the market expert against its rulers"),
+        karne_table(margins, MARKET_SPECS),
+        "<h3>The tree's learning: its loss on a sample of the judged days</h3>",
+        curve_svg(record["curve"], record.get("ruler_loss", {})),
+        "<h3>The ruler's penalties, chosen on the second learning year</h3>",
+        choice_table(record["ruler"]["choice"]),
+    ]
+    return out
+
+
+def blind_section(record: dict, title: str) -> list[str]:
+    margins = record["karne"]["margins"]["without QQQ over tree"]
+    return [
+        f"<h2>{html.escape(title)}</h2>",
+        (
+            "<p class=note>The same tree learned again, its eye without QQQ's moves, against "
+            "the screen's tree on the same days: blue where the tree without QQQ is ahead.</p>"
+        ),
+        strip_svg(margins, SPECS, "the tree without QQQ against the tree"),
+        karne_table(margins, SPECS),
+        "<p class=note>Against the ruler:</p>",
+        karne_table(record["karne"]["margins"]["without QQQ over ruler"], SPECS),
+        strongest_table(record["karne"], ["without QQQ", "tree", "ruler"]),
+    ]
+
+
+def placebo_section(record: dict) -> list[str]:
+    v = record["verdict"]
+    if v["passed"]:
+        said = (
+            f"The placebo passed: of {v['checked']} direction measures on the random walks, "
+            f"none reached |t| {PLACEBO_T:g}. The largest: {v['largest'][0]}, "
+            f"t {signed(v['largest'][1], 2)}."
+        )
+    else:
+        said = (
+            "The placebo failed, so the harness is wrong and nothing runs on real prices: "
+            + "; ".join(f"{name} (t {signed(t, 2)})" for name, t in v["reached"])
+        )
+    return [
+        f"<h2>The placebo, on random walks, {html.escape(record['run_utc'])} UTC</h2>",
+        f"<p class=verdict>{html.escape(said)}</p>",
+        karne_table(
+            record["karne"]["margins"]["tree over ruler"], SPECS + MARKET_SPECS
+        ),
+        strongest_table(record["karne"], ["tree", "ruler"]),
+    ]
+
+
+def page(folder: Path) -> str:
+    """The page of the latest screen, the latest tree without QQQ, the placebo, and the list of
+    every screen run."""
+    sections = [
+        "<h1>The KUTBIT tree: the screen</h1>",
+        (
+            "<p class=note>Step 2c. Every horizon KUTBIT, 1 to 389 minutes ahead, judged on days "
+            "it never saw against a ruler of its own: a ridge for its horizon and target, on the "
+            "same rows and inputs.</p>"
+        ),
+    ]
+    screens = sorted(folder.glob("screen-*.json"))
+    if screens:
+        record = json.loads(screens[-1].read_text())
+        sections += screen_section(record, f"The screen of {record['run_utc']} UTC")
+    blind = latest(folder, "without-qqq")
+    if blind is not None:
+        record = json.loads(blind.read_text())
+        sections += blind_section(record, f"Without QQQ, {record['run_utc']} UTC")
+    if (folder / "placebo.json").exists():
+        sections += placebo_section(json.loads((folder / "placebo.json").read_text()))
+    if len(screens) > 1:
+        sections.append(
+            "<h2>Every screen run, so each look at 2018 stays on the record</h2>"
+        )
+        sections.append(
+            "<ul>"
+            + "".join(f"<li>{html.escape(p.stem)}</li>" for p in screens)
+            + "</ul>"
+        )
+    return (
+        "<!doctype html>\n<html lang=en><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width, initial-scale=1">'
+        f"<title>KUTBIT screen</title><style>{costs.STYLE}\n{CHART_STYLE}</style></head>"
+        "<body><main>" + "".join(sections) + "</main>" + TIP_SCRIPT + "</body></html>\n"
+    )
+
+
+# --- the commands ---------------------------------------------------------------------------
+
+
+def main(argv: list[str]) -> None:
+    commands = ("smoke", "placebo", "screen", "without-qqq")
+    if not argv or argv[0] not in commands:
+        raise SystemExit("usage: screen.py smoke|placebo|screen|without-qqq [DATA]")
+    data = Path(argv[1]) if len(argv) > 1 else DATA
+    folder = data / "kutbit" / "screen"
+    code = fingerprint()  # of the code just loaded
+    stamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+    started = time.time()
+    if argv[0] == "smoke":
+        smoke(data)
+        return
+    if argv[0] == "placebo":
+        learn = tables(data, "random", LEARN_YEARS)
+        judge = tables(data, "random", (JUDGE_YEAR,))
+        record, _ = screened(learn, judge)
+        record |= {"run_utc": stamp, "code": code, "verdict": verdict(record["karne"])}
+        record["seconds"] = time.time() - started
+        path = write(folder, "placebo", record)
+        said = "passes" if record["verdict"]["passed"] else "FAILS"
+        print(f"placebo: {said} ({record['seconds']:.0f} s); {path}")
+        return
+    why = refusal(folder, argv[0], code)
+    if why:
+        raise SystemExit(why)
+    name = f"{argv[0]}-{stamp.replace(' ', '-').replace(':', '')}"
+    learn = tables(data, "real", LEARN_YEARS)
+    judge = tables(data, "real", (JUDGE_YEAR,))
+    if argv[0] == "screen":
+        record, learned = screened(learn, judge)
+        keep(folder, stamp, learned)
+    else:
+        screen = json.loads(latest(folder, "screen").read_text())
+        record = blind_screened(
+            learn, judge, kept(folder, screen["run_utc"], net_harness.device())
+        )
+        record.pop("params")
+    record |= {"run_utc": stamp, "code": code, "seconds": time.time() - started}
+    path = write(folder, name, record)
+    print(f"{argv[0]}: done ({record['seconds']:.0f} s); {path}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

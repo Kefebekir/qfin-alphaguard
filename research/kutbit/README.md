@@ -26,7 +26,8 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | Variant 3: the skill test's ridge with one more channel, the move apart from QQQ of the instrument's sector ETF a minute before, matched on 2016-2018 | rules: decision 0028; the match and the channel: `sector_data.py` → `data/kutbit/sector/` | run on 27 November with `sector_harness.py` → `data/kutbit/sector/sector.html`: the placebo passed; on 2020-2021 the sector helps at 1-15 minutes but not at 15-60 (a margin of −0.00008, t −0.07), so it failed gate 2, and its strongest 1% did not pay their own cost (0028's result) |
 | The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; the tree's feed reads it |
 | The tree's feed: each row's inputs, and at every horizon the targets of the six specialists and the market expert, gathered on the GPU | `tree_data.py` | built and checked; the tree learns from it |
-| The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80%; next the screen on 2016-2018, which Efe runs |
+| The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80% |
+| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | written; Efe runs the smoke, the placebo and the screen, about half an hour each |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -307,8 +308,9 @@ and a whole afternoon are alike (`tree_data.py`):
   direction and size, and QQQ's worst moment on the way. Its direction is for information only:
   KUTBIT never bets on QQQ.
 
-`awake` marks where the KUTBIT has a minute h before the close; elsewhere it learns nothing. Each
-row's own round trip in bps rides along for the layers above. `TreeRows` keeps the rows on the
+`awake` marks where the KUTBIT has a minute h before the close; elsewhere it learns nothing. The
+hedged move itself (`apart`) and each row's own round trip in bps ride along, unlearned, so the
+screen and the layers above can trade a forecast in bps. `TreeRows` keeps the rows on the
 GPU and gathers a batch's inputs and targets there, at any horizons, equal to `tree_targets`'
 numpy reckoning bit for bit. PyTorch's square root on the CPU misses the last bit on about one
 value in a hundred, so there numpy takes it; CUDA's is exact.
@@ -343,6 +345,65 @@ one minute and the afternoon, chances that come true as often as they say, a ran
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
+```
+
+## The screen
+
+`screen.py` is the tree's screen, step 2c. The tree learns on 2016-2017, with one seed, 10 epochs
+and a decay of 0.1, and every horizon KUTBIT is judged on 2018, days it never saw, against a
+ruler of its own: at each horizon and for each target, a ridge fitted the skill test's way on
+the same rows and inputs, at the pairs where the KUTBIT is awake. One pass over the learning
+rows, taken in order of the minutes they have left, gives every horizon its own rows' moments.
+A ridge's penalty is chosen for each band and target by fitting on 2016 and judging on 2017, so
+2018 is looked at once. The direction's ruler is the ridge's chance, beside the learning rows'
+rate of up; the range's ruler is the ridge's return plus the ridge's size times where 10% and
+90% of the learning rows fell from it.
+
+The karne, for each of the 389 KUTBITs and each band of the six commanders:
+- return: each day's correlation with z, and its margin over the ruler day by day, with a t;
+- direction: each day's correlation of its chance with up, and its margin over the ruler's; the
+  Brier score against the ruler's and the rate of up's; and in each tenth of its chances how
+  often up came;
+- size, the worst and the best moment: each day's correlation and the square error against the
+  ruler's;
+- range: the share of z below its 10% and above its 90%, and the pinball loss against the
+  ruler's;
+- the strongest 1% of the return's forecasts at each horizon, traded in their direction: the
+  hedged return in bps after each signal's own round trip, with a t clustered by day.
+
+A specialist is ahead of its ruler at a horizon where its margin reaches a t of 2: in each day's
+correlation for the return and the direction, whose edge is so small that a forecast's own noise
+would decide a loss; in its loss for the others. The market expert is judged the same way, for
+information only. The runs, each in `data/llmenv`:
+
+```bash
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.py smoke
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.py placebo
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.py screen
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.py without-qqq
+```
+
+- `smoke`: the first 30 random-walk days of each year through every step, timed; it shows no
+  score. On the laptop it takes about two minutes and puts a full screen at about 31 minutes: the
+  tree's ten epochs take 23 of them, the ruler about 4.5 and the karne 2.5.
+- `placebo`: the screen on random walks. No direction measure (each day's correlation of the
+  return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
+  them, and the strongest 1%) may reach |t| 3 in any band. Losses are shown, not gated: a
+  forecast's own noise adds to its loss every day, so on walks the ridge's Brier score is worse
+  than the rate of up's by a steady margin. A walk keeps each minute's usual move and the beta,
+  so how wild a row is can be known: size, worst, best and range are shown too.
+- `screen`: on real prices, after a placebo that passed on today's code. Every run is kept, so
+  each look at 2018 stays on the record, and the tree and ruler it learned are kept for:
+- `without-qqq`: the tree learned again with QQQ's moves taken out of what it sees, judged on
+  the same days beside the screen's tree and ruler.
+
+The records and the page, `screen.html`, are in `data/kutbit/screen/`. On made-up sessions the
+tests check every horizon's moments, fits, penalty, range points, sums and measures against
+numpy and the skill test's own functions, and that the tree it learns is `tree.learn`'s bit for
+bit; 48 planted bugs are each caught. The tests that need PyTorch run in `data/llmenv`:
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py
 ```
 
 ## The hedge study
