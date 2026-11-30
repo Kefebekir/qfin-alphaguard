@@ -24,6 +24,7 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | Efe's network, the ladder's third rung and variant 2: the skill test's target from the same inputs, against the ridge | rules: decision 0027; `net.py`, step by step in `NETWORK_GUIDE.md`, checked by `tests/test_kutbit_net.py` | run on 23 November: the placebo passed; on 2020-2021 a real forecast at every horizon, but below the ridge's (a margin of −0.0025, t −0.85), so it failed gate 2, and its strongest 1% did not pay their own cost (0027's result) |
 | The network's rows: the skill test's, each minute's channels stored once and each window gathered on the GPU, every row checked against the ridge's input | `net_data.py` → `data/kutbit/net/` | built; Efe builds them once |
 | Variant 3: the skill test's ridge with one more channel, the move apart from QQQ of the instrument's sector ETF a minute before, matched on 2016-2018 | rules: decision 0028; the match and the channel: `sector_data.py` → `data/kutbit/sector/` | run on 27 November with `sector_harness.py` → `data/kutbit/sector/sector.html`: the placebo passed; on 2020-2021 the sector helps at 1-15 minutes but not at 15-60 (a margin of −0.00008, t −0.07), so it failed gate 2, and its strongest 1% did not pay their own cost (0028's result) |
+| The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; next the tree's first version |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -261,6 +262,34 @@ The page is `data/kutbit/sector/sector.html`.
 OMP_NUM_THREADS=8 uv run python research/kutbit/sector_harness.py placebo
 OMP_NUM_THREADS=8 uv run python research/kutbit/sector_harness.py measure
 ```
+
+## The curve's targets
+
+The KUTBIT tree (Efe's architecture of 29-30 November 2026) has a horizon KUTBIT for every
+minute ahead: KUTBIT-h forecasts the move from now to minute h, up to the session's last bar,
+389 of them at the open. `curve_data.py` gives every row of the network its targets at any
+horizon without storing 389 tables. It keeps twelve numbers a row: the next bar's open, close,
+low and high, QQQ's, two running sums of the squared usual moves, the beta and the rows left in
+the session. From them it reckons, when asked:
+- a horizon's `ret`, `apart`, `scale`, `z` and `cut`, exactly as labels.targets does
+  (`curve_targets`);
+- the path to the exit (`curve_paths`): the worst and best moments of a long position and of
+  QQQ, exactly as labels.labels reckons them, and of the hedged position at the bars' closes.
+
+A KUTBIT whose minute is past the close is asleep (`awake`).
+
+```bash
+uv run python research/kutbit/curve_data.py build
+```
+
+The build checks every row's targets at the five old horizons against the network's stored `z`
+and `apart`, bit for bit, and five sessions a year at every horizon from 1 to 390 minutes,
+targets and paths alike, against labels.py itself. On Efe's data it builds both sources in about
+a minute and 6.3 GB. On 2017:
+- `z` spreads alike at every horizon, with a standard deviation of 0.83-0.89;
+- KUTBIT-60 is awake on 85% of the rows, KUTBIT-275 on 29% and KUTBIT-389 only at the open;
+- a stock's worst moment on the way to 60 minutes is −151 bps once in a hundred, −135 hedged:
+  at 4x, some 5-6% of the account for one full position.
 
 ## The hedge study
 
