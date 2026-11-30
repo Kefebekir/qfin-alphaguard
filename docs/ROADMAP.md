@@ -145,8 +145,16 @@ week alongside university.
     margin over the skill test's ridge at 15-60 minutes is −0.00008, with a t of −0.07. Where
     it helps, its strongest 1% earn 0.33-1.14 bps against a round trip of about 3.1 (0028's
     result).
-  - **Next: Efe decides what comes next**; seven variants are left. The bank of real paths and
-    the simulator wait for a forecast that pays its own costs.
+  - **Next: the KUTBIT tree**, Efe's architecture of 29-30 November (the page
+    [KUTBIT Ağacı](https://claude.ai/artifact/PXd9gHYhR8K4MjyCVr5o2b)). Every minute, a horizon
+    KUTBIT for each minute ahead to the close forecasts the move to it, 389 at the open, and
+    passes up a value, a confidence and an idea. Six commanders, which see each other, each
+    listen to a band and make one offer, and a top KUTBIT weighs the offers as Efe would and
+    trades or waits. The whole tree counts as one variant of the seven left. Its first step,
+    every horizon's targets (`research/kutbit/curve_data.py`), is built: at the five old
+    horizons they are the network's, bit for bit. Next, the tree's first version, then a screen
+    on 2016-2018 before any rules are written. The bank of real paths and the simulator wait
+    for a forecast that pays its own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
   subscription ended; its history to 10 November is kept as it is and continued each night
   with Alpaca's daily bars and corporate actions. Every stored return is unchanged, and on
