@@ -25,6 +25,7 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The network's rows: the skill test's, each minute's channels stored once and each window gathered on the GPU, every row checked against the ridge's input | `net_data.py` → `data/kutbit/net/` | built; Efe builds them once |
 | Variant 3: the skill test's ridge with one more channel, the move apart from QQQ of the instrument's sector ETF a minute before, matched on 2016-2018 | rules: decision 0028; the match and the channel: `sector_data.py` → `data/kutbit/sector/` | run on 27 November with `sector_harness.py` → `data/kutbit/sector/sector.html`: the placebo passed; on 2020-2021 the sector helps at 1-15 minutes but not at 15-60 (a margin of −0.00008, t −0.07), so it failed gate 2, and its strongest 1% did not pay their own cost (0028's result) |
 | The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; next the tree's first version |
+| The tree's feed: each row's inputs, and at every horizon the targets of the six specialists and the market expert, gathered on the GPU | `tree_data.py` | built and checked; next the tree itself |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -290,6 +291,34 @@ a minute and 6.3 GB. On 2017:
 - KUTBIT-60 is awake on 85% of the rows, KUTBIT-275 on 29% and KUTBIT-389 only at the open;
 - a stock's worst moment on the way to 60 minutes is −151 bps once in a hundred, −135 hedged:
   at 4x, some 5-6% of the account for one full position.
+
+## The tree's feed
+
+At a row and a horizon h, the KUTBIT tree's specialists learn in usual moves, so that a minute
+and a whole afternoon are alike (`tree_data.py`):
+- direction: `up`, 1 where the hedged move to minute h is above zero;
+- return: `z`, the skill test's target; the range specialist learns `z` at its 10% and 90%
+  quantiles;
+- size: `size`, |z|;
+- the worst and best moments: `worst` and `best`, the hedged position's lowest and highest value
+  on the way;
+- the market expert: QQQ's move over its usual move for the minutes held (`market_move`), its
+  direction and size, and QQQ's worst moment on the way. Its direction is for information only:
+  KUTBIT never bets on QQQ.
+
+`awake` marks where the KUTBIT has a minute h before the close; elsewhere it learns nothing. Each
+row's own round trip in bps rides along for the layers above. `TreeRows` keeps the rows on the
+GPU and gathers a batch's inputs and targets there, at any horizons, equal to `tree_targets`'
+numpy reckoning bit for bit. PyTorch's square root on the CPU misses the last bit on about one
+value in a hundred, so there numpy takes it; CUDA's is exact.
+
+On Efe's data the 12 million rows of 2016-2017 take 2.45 GB of the GPU, and a batch of 4,096 rows
+at all 389 horizons takes 5 ms. 512 rows at every horizon equal numpy's, and 52% of the
+row-horizons are awake. The tests that use PyTorch run in `data/llmenv`:
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree_data.py
+```
 
 ## The hedge study
 
