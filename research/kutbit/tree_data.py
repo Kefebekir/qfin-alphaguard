@@ -17,7 +17,9 @@ h they learn, in usual moves so that a minute and a whole afternoon are alike:
   bets on QQQ.
 - `awake`: 1 where the KUTBIT has a minute h before the close. Elsewhere it learns nothing.
 
-Each row's own round trip in bps (net_harness.signal_costs) rides along for the layers above.
+Beside them ride, unlearned, for the screen and the layers above: `apart`, the hedged move
+itself (CARRIED), so a forecast can be traded in bps; and each row's own round trip in bps
+(net_harness.signal_costs).
 
 `tree_targets` reckons the targets with curve_data's functions, in numpy. `TreeRows` holds the
 rows on a device and gathers a batch's inputs and targets there with the same float64
@@ -46,6 +48,8 @@ NAMES = (
     "market_size",
     "market_worst",
 )
+# beside the targets, never learned: the hedged move, as a fraction
+CARRIED = ("apart",)
 
 
 def root(x):
@@ -65,13 +69,14 @@ def market_unit(curve: dict, rows: np.ndarray) -> float:
 
 
 def tree_targets(curve: dict, rows: np.ndarray, horizons, unit: float) -> dict:
-    """Every target of `rows` at each of `horizons`, [rows, horizons], as float64."""
+    """Every target of `rows` at each of `horizons`, and what is CARRIED beside them, [rows,
+    horizons], as float64."""
     horizons = tuple(int(h) for h in horizons)
     if min(horizons) < 1:
         raise ValueError("a horizon is at least one minute")
     paths = curve_data.curve_paths(curve, rows, horizons)
     left = curve["left"][rows].astype(np.int64)
-    out = {name: np.empty((len(rows), len(horizons))) for name in NAMES}
+    out = {name: np.empty((len(rows), len(horizons))) for name in NAMES + CARRIED}
     for col, h in enumerate(horizons):
         mine = curve_data.curve_targets(curve, rows, h)
         exit_row = rows + np.minimum(h - 1, left)
@@ -80,6 +85,7 @@ def tree_targets(curve: dict, rows: np.ndarray, horizons, unit: float) -> dict:
         move = np.clip(market / usual, -CLIP, CLIP)
         out["awake"][:, col] = ~mine["cut"]
         out["up"][:, col] = mine["apart"] > 0
+        out["apart"][:, col] = mine["apart"]
         out["z"][:, col] = mine["z"]
         out["size"][:, col] = np.abs(mine["z"])
         out["worst"][:, col] = np.clip(
@@ -110,8 +116,8 @@ def load(data, source: str, years) -> tuple[dict, dict, np.ndarray]:
 
 class TreeRows:
     """Rows on a device for the tree. `batch(index, horizons)` gives, for a tensor of row
-    positions, their 971 inputs standardised by `mean` and `scale`, their targets at each of
-    `horizons` (float32, `awake` boolean) and their round trips in bps."""
+    positions, their 971 inputs standardised by `mean` and `scale`, their targets and what is
+    CARRIED at each of `horizons` (float32, `awake` boolean) and their round trips in bps."""
 
     def __init__(self, net, curve, mean, scale, cost, unit: float, device):
         import torch
@@ -131,8 +137,8 @@ class TreeRows:
         self.cost = torch.from_numpy(np.asarray(cost, dtype=np.float32)).to(device)
 
     def targets(self, index, horizons) -> dict:
-        """The targets of `index` at each of `horizons`, [rows, horizons], in float64,
-        reckoned as tree_targets reckons them."""
+        """The targets of `index` at each of `horizons`, and what is CARRIED, [rows,
+        horizons], in float64, reckoned as tree_targets reckons them."""
         import torch
 
         h = torch.as_tensor(tuple(int(v) for v in horizons), device=self.device)
@@ -179,6 +185,7 @@ class TreeRows:
             "market_move": move,
             "market_size": move.abs(),
             "market_worst": torch.clamp(market_worst / usual, -CLIP, CLIP),
+            "apart": apart,
         }
 
     def batch(self, index, horizons):
