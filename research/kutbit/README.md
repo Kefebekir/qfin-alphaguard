@@ -24,8 +24,9 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | Efe's network, the ladder's third rung and variant 2: the skill test's target from the same inputs, against the ridge | rules: decision 0027; `net.py`, step by step in `NETWORK_GUIDE.md`, checked by `tests/test_kutbit_net.py` | run on 23 November: the placebo passed; on 2020-2021 a real forecast at every horizon, but below the ridge's (a margin of −0.0025, t −0.85), so it failed gate 2, and its strongest 1% did not pay their own cost (0027's result) |
 | The network's rows: the skill test's, each minute's channels stored once and each window gathered on the GPU, every row checked against the ridge's input | `net_data.py` → `data/kutbit/net/` | built; Efe builds them once |
 | Variant 3: the skill test's ridge with one more channel, the move apart from QQQ of the instrument's sector ETF a minute before, matched on 2016-2018 | rules: decision 0028; the match and the channel: `sector_data.py` → `data/kutbit/sector/` | run on 27 November with `sector_harness.py` → `data/kutbit/sector/sector.html`: the placebo passed; on 2020-2021 the sector helps at 1-15 minutes but not at 15-60 (a margin of −0.00008, t −0.07), so it failed gate 2, and its strongest 1% did not pay their own cost (0028's result) |
-| The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; next the tree's first version |
-| The tree's feed: each row's inputs, and at every horizon the targets of the six specialists and the market expert, gathered on the GPU | `tree_data.py` | built and checked; next the tree itself |
+| The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; the tree's feed reads it |
+| The tree's feed: each row's inputs, and at every horizon the targets of the six specialists and the market expert, gathered on the GPU | `tree_data.py` | built and checked; the tree learns from it |
+| The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80%; next the screen on 2016-2018, which Efe runs |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -318,6 +319,30 @@ row-horizons are awake. The tests that use PyTorch run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree_data.py
+```
+
+## The tree
+
+`tree.py` is the tree's network, step 2b; `TREE_GUIDE.md` explains it step by step. At each row
+and each horizon of 1 to 389 minutes, a horizon KUTBIT forecasts the feed's targets with six
+specialists, each with its own hidden layer: direction, return, size, the worst and the best
+moment, and the range. One eye reads the 971 inputs once a row, and each horizon reads what it
+saw through its own identity, a small network of log h, √h and h, which sets a gain and a shift
+on each unit (FiLM); so KUTBIT-274 and KUTBIT-275 think alike and KUTBIT-5 may not. Beside the
+eye runs a straight path, as the ridge sees, which each horizon reads with its own weights. The
+market expert is a smaller KUTBIT of the same build on QQQ's 123 columns only, for information:
+KUTBIT never bets on QQQ.
+
+A new tree forecasts nothing. It learns only where a KUTBIT is awake, by the cross-entropy for
+the chances, the square error for the values and the pinball loss for the range, with Adam
+written by hand, from batches of 4,096 rows at 64 horizons drawn evenly in log h. It has 338,059
+numbers. On planted rows, a small tree learns each horizon's own edge as its sign turns between
+one minute and the afternoon, chances that come true as often as they say, a range that holds
+80% and widens on wild rows, and bends no straight line sees. On the laptop's GPU an epoch of
+2016-2017 takes about 2.3 minutes. The tests run in `data/llmenv`:
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
 ```
 
 ## The hedge study

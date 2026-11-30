@@ -158,9 +158,14 @@ week alongside university.
     market expert whose report sets the hedge and the size, never a bet on QQQ's direction.
     Its feed (`tree_data.py`) gathers each batch's targets at
     every horizon on the GPU, for the six specialists and the market expert, equal to numpy's
-    bit for bit. Next, the tree's first version, the specialists first and the decisions after,
-    then a screen on 2016-2018 before any rules are written. The bank of real paths and the
-    simulator wait for a forecast that pays its own costs.
+    bit for bit. The tree's network (`tree.py`, step by step in `TREE_GUIDE.md`) is written:
+    one eye that each horizon reads through its own identity, six specialists and the market
+    expert, 338,059 numbers. On planted rows it learns each horizon's own edge, calibrated
+    chances and a range that holds 80%. Next, the screen, which Efe runs: the tree learns on
+    2016-2017, and each KUTBIT is judged on 2018 against a ridge for its own horizon, after a
+    placebo; then the initiative, the commanders and the top KUTBIT, before any rules are
+    written. The bank of real paths and the simulator wait for a forecast that pays its own
+    costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
   subscription ended; its history to 10 November is kept as it is and continued each night
   with Alpaca's daily bars and corporate actions. Every stored return is unchanged, and on
