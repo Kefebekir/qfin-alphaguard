@@ -132,6 +132,9 @@ def test_the_settings():
     assert (screen.SEED, screen.EPOCHS, screen.DECAY) == (1, 10, 0.1)
     assert screen.CHECK_FROM == date(2017, 10, 1)
     assert screen.CHOSEN_BY == ("up", "z", "size", "worst", "best", "low", "high")
+    assert len(screen.SCALES) == 200 and screen.SCALES[0] == 0.01
+    assert screen.SCALES[-1] == 2.0 and 1.0 in screen.SCALES
+    assert np.allclose(np.diff(screen.SCALES), 0.01)
     assert screen.STRONGEST == 0.01 and screen.QUANTILES == (0.1, 0.9)
     assert screen.PROOF == 2.0 and screen.PLACEBO_T == skill.PLACEBO_T == 3.0
     assert all((HERE / name).exists() for name in screen.CODE)
@@ -603,6 +606,7 @@ def test_a_full_screen_s_time_from_a_smaller_run(monkeypatch):
         "range",
         "choose",
         "check",
+        "scales",
         "refit",
         "cuts",
         "karne",
@@ -610,9 +614,10 @@ def test_a_full_screen_s_time_from_a_smaller_run(monkeypatch):
     t = {step: 1.0 for step in smaller} | {"fits": 50.0}
     # load, moments, choice and karne x10 rows; fits once; range x2 (200 of 1000 against
     # 100); choose x15 rows (900 against 60) x10 epochs; check x2.5 rows (100 against 40) x10
-    # epochs; refit x10 rows x3 epochs; cuts x3 (150 of 500 against 50)
+    # epochs; the scales x2.5 rows, once; refit x10 rows x3 epochs; cuts x3 (150 of 500
+    # against 50)
     assert screen.estimated(t, smaller, full) == pytest.approx(
-        10 + 10 + 50 + 10 + 2 + 150 + 25 + 30 + 3 + 10
+        10 + 10 + 50 + 10 + 2 + 150 + 25 + 2.5 + 30 + 3 + 10
     )
 
 
@@ -632,6 +637,42 @@ def test_the_epoch_kept_is_the_one_whose_kutbit_losses_add_up_least():
     found = losses(3.0, 2.9)
     found[1]["low"] += 0.2  # every KUTBIT part does
     assert screen.kept_epoch(found) == 1
+
+
+def test_each_band_keeps_the_scale_whose_loss_over_its_pairs_is_least(monkeypatch):
+    small(monkeypatch)  # four bands: 1-5, 6-15, 16-30 and 31-64 minutes
+    grid = np.array((0.0, *screen.SCALES))  # row 0 is the rate itself
+    pairs = np.zeros(64)
+    losses = np.zeros((len(grid), 64))
+
+    def put(h: int, n: float, per_pair: np.ndarray) -> None:
+        pairs[h - 1] = n
+        losses[:, h - 1] = n * per_pair
+
+    # 1-5: 90 pairs at 1 minute like 0.2 best and 10 at 2 minutes like 0.8, so pooled pair by
+    # pair the best is 0.26, while the horizons' own means would put it at 0.5
+    put(1, 90, 0.69 + (grid - 0.2) ** 2)
+    put(2, 10, 0.69 + (grid - 0.8) ** 2)
+    # 6-15: two scales equally least, 0.5 and 0.6: the smaller is kept
+    for h in range(6, 16):
+        put(h, 7, 0.68 + np.minimum((grid - 0.5) ** 2, (grid - 0.6) ** 2))
+    # 16-30: the rate itself is least of all, but it is never kept: the least scale is
+    for h in range(16, 31):
+        put(h, 3, 0.69 + grid)
+    # 31-64: no pairs, so the tree's own chances, a scale of 1
+    other = {"market_up": losses[:, ::-1].copy()}
+    found = screen.chosen_scales({"up": losses} | other, pairs)
+    up = found["up"]
+    assert up["scale"] == [0.26, 0.5, 0.01, 1.0]
+    assert up["loss"][0] == pytest.approx(0.69 + 0.9 * 0.06**2 + 0.1 * 0.54**2)
+    assert up["tree"][0] == pytest.approx(0.69 + 0.9 * 0.8**2 + 0.1 * 0.2**2)
+    assert up["rate"][0] == pytest.approx(0.69 + 0.9 * 0.2**2 + 0.1 * 0.8**2)
+    assert up["loss"][1] == pytest.approx(0.68) and up["tree"][1] == pytest.approx(
+        0.68 + 0.4**2
+    )
+    assert up["loss"][2] == pytest.approx(0.70) and up["rate"][2] == pytest.approx(0.69)
+    assert all(math.isnan(up[k][3]) for k in ("loss", "tree", "rate"))
+    assert set(found) == {"up", "market_up"} and len(found["market_up"]["scale"]) == 4
 
 
 def test_the_fingerprint_marks_a_file_not_written_yet(tmp_path):
@@ -691,6 +732,15 @@ def record_of(p: dict, names: list[str], pairs: list[tuple[str, str]]) -> dict:
                 {part: 0.29 for part in screen.CHOSEN_BY} | {"market_up": 0.7},
                 {part: 0.31 for part in screen.CHOSEN_BY} | {"market_up": 0.7},
             ],
+            "scales": {
+                c: {
+                    "scale": [0.37, 0.52, 1.0, 0.01],
+                    "loss": [0.69301, 0.69302, math.nan, 0.69304],
+                    "tree": [0.69401, 0.69402, math.nan, 0.69404],
+                    "rate": [0.69311, 0.69312, math.nan, 0.69314],
+                }
+                for c in screen.CHANCES
+            },
         },
         "judged_loss": {
             "tree": {"up": 0.6950, "z": 0.6264, "low": 0.1356},
@@ -738,6 +788,9 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     path = screen.write(tmp_path, "screen-2026-12-01-1000", screen_record)
     page = path.read_text()
     assert "chosen on the learning years' last quarter: 2 kept" in page
+    assert "The chances' scales, chosen on the learning years' last quarter" in page
+    assert page.count("direction (Yön): its scale") == 1 and ">0.37<" in page
+    assert ">0.69301<" in page and ">0.69404<" in page and ">0.69311<" in page
     assert "epoch 2|the KUTBITs&#x27; loss on the quarter 2.03000|kept" in page
     assert page.count(">kept</text>") == 1
     assert "range, its 10%" in page and "−1.38%" in page
@@ -760,6 +813,11 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     before |= {"curve": [{"up": 0.70, "z": 0.9}], "ruler_loss": {"up": 0.69, "z": 0.89}}
     path = screen.write(only, "screen-2026-12-01-1200", before)  # a record from before
     assert "its loss on a sample of the judged days" in path.read_text()
+    unscaled = screen_record | {
+        "tree": {k: v for k, v in screen_record["tree"].items() if k != "scales"}
+    }
+    path = screen.write(only, "screen-2026-12-01-1300", unscaled)  # before the scales
+    assert "2 kept" in path.read_text() and "scales" not in path.read_text()
 
 
 # --- with PyTorch ---------------------------------------------------------------------------
@@ -1162,6 +1220,100 @@ def test_a_subset_is_its_rows_of_the_feed(monkeypatch, ruler_parts):
     assert all(torch.equal(targets[k], wanted[k]) for k in wanted)
 
 
+def test_a_chance_is_pulled_toward_the_rate_of_up_by_its_band_s_scale(monkeypatch):
+    torch = pytest.importorskip("torch")
+    small(monkeypatch)  # four bands: 1-5, 6-15, 16-30 and 31-64 minutes
+    rng = np.random.default_rng(5)
+    out = {
+        name: torch.as_tensor(rng.normal(size=(7, 64)), dtype=torch.float32)
+        for name in ("up", "market_up", "z")
+    }
+    base = {"up": rng.uniform(0.3, 0.7, 64), "market_up": np.full(64, np.nan)}
+    base["up"][3] = 0.0  # a rate of 0 is kept EDGE from it; no rate at all is one half
+    scales = {"up": [0.5, 1.0, 0.01, 2.0], "market_up": [0.25] * 4}
+    found = screen.calibrated(scales, base, torch.device("cpu"))(out)
+    assert found["z"] is out["z"]  # values are left as they are
+    band = np.repeat(np.arange(4), [5, 10, 15, 34])
+    for c in screen.CHANCES:
+        rate = np.clip(np.nan_to_num(base[c], nan=0.5), 1e-3, 1 - 1e-3)
+        b = np.log(rate / (1 - rate))
+        s = np.asarray(scales[c])[band]
+        wanted = b + s * (out[c].numpy().astype(np.float64) - b)
+        np.testing.assert_allclose(found[c].numpy(), wanted, rtol=1e-5, atol=1e-5)
+    # at a scale of 1 the tree's own chance; at 0.01 nearly the rate; the order kept
+    np.testing.assert_allclose(found["up"][:, 5:15], out["up"][:, 5:15], atol=1e-6)
+    rate = np.clip(base["up"][15:30], 1e-3, 1 - 1e-3)
+    assert (
+        np.abs(found["up"][:, 15:30].numpy() - np.log(rate / (1 - rate))).max() < 0.05
+    )
+    for h in range(64):
+        assert (
+            np.argsort(found["up"][:, h].numpy()) == np.argsort(out["up"][:, h].numpy())
+        ).all()
+
+
+def test_the_tree_s_chances_are_scaled_before_they_become_chances(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import tree
+
+    small(monkeypatch)
+    g = torch.Generator().manual_seed(4)
+    params = {  # shaken, so that a new tree forecasts something
+        k: v + 0.3 * torch.randn(v.shape, generator=g, dtype=v.dtype)
+        for k, v in tree.init(g, torch.device("cpu")).items()
+    }
+    x = torch.randn(40, 971, generator=g)
+    base = {c: np.linspace(0.4, 0.6, 64) for c in screen.CHANCES}
+    calibrate = screen.calibrated(
+        {c: [0.5, 0.2, 1.5, 0.01] for c in screen.CHANCES}, base, torch.device("cpu")
+    )
+    raw = tree.forward(params, x, range(1, 65))
+    wanted = calibrate(raw)
+    seen = screen.tree_forecaster(params, calibrate=calibrate)(x)
+    for c in screen.CHANCES:
+        assert torch.equal(seen[c], torch.sigmoid(wanted[c]))
+        assert not torch.equal(seen[c], torch.sigmoid(raw[c]))
+    for v in ("z", "size", "worst", "best", "low", "high", "market_move"):
+        assert torch.equal(seen[v], raw[v])
+    logits = screen.tree_logits(params, calibrate)(x)
+    assert all(torch.equal(logits[c], wanted[c]) for c in screen.CHANCES)
+    plain = screen.tree_forecaster(params)(x)  # without scales, tree.forecast's own
+    expected = tree.forecast(params, x, range(1, 65))
+    assert set(plain) == set(expected)
+    assert all(torch.equal(plain[k], expected[k]) for k in expected)
+
+
+def test_each_scale_s_loss_on_the_quarter_is_each_pair_s_own(monkeypatch, ruler_parts):
+    pytest.importorskip("torch")
+    small(monkeypatch)
+    feed, learn = ruler_parts["feed"], ruler_parts["learn"]
+    quarter = np.flatnonzero(learn[0]["day"] >= screen.CHECK_FROM.toordinal())
+    rng = np.random.default_rng(8)
+    base = {c: rng.uniform(0.4, 0.6, 64) for c in screen.CHANCES}
+    base["up"][62:] = np.nan  # no learning row awake there
+    stand_in = StandIn(3)
+    losses, pairs = screen.scale_losses(feed, quarter, screen.as_logits(stand_in), base)
+    out = in_chunks(
+        screen.as_logits(stand_in), standardised(learn[0], quarter, feed), 3
+    )
+    t = tree_data.tree_targets(learn[1], quarter, range(1, 65), feed.unit)
+    awake = t["awake"] > 0
+    np.testing.assert_array_equal(pairs, awake.sum(axis=0))
+    grid = np.array((0.0, *screen.SCALES))
+    assert set(losses) == set(screen.CHANCES)
+    for c in screen.CHANCES:
+        rate = np.clip(np.nan_to_num(base[c], nan=0.5), 1e-3, 1 - 1e-3)
+        b = np.log(rate / (1 - rate))
+        logit = b + grid[:, None, None] * (out[c] - b)  # [scales, rows, horizons]
+        lost = np.logaddexp(0.0, logit) - logit * t[c]
+        wanted = np.where(awake, lost, 0.0).sum(axis=1)
+        assert losses[c].shape == (201, 64)
+        np.testing.assert_allclose(losses[c], wanted, rtol=1e-5, atol=1e-4)
+        at_rate = np.where(awake, np.logaddexp(0.0, b) - b * t[c], 0.0).sum(axis=0)
+        np.testing.assert_allclose(losses[c][0], at_rate, rtol=1e-5, atol=1e-4)
+    assert pairs[60:].sum() == 0 and pairs[:60].min() > 0
+
+
 def test_the_tree_s_epochs_are_chosen_on_the_quarter_then_it_learns_on_all_rows(
     monkeypatch, ruler_parts
 ):
@@ -1182,7 +1334,8 @@ def test_the_tree_s_epochs_are_chosen_on_the_quarter_then_it_learns_on_all_rows(
 
     monkeypatch.setattr(tree, "learn", learn_)
     clock = {}
-    params, found = screen.learned_tree(feed, check, 3, log=quiet, clock=clock)
+    base = rates(9)
+    params, found = screen.learned_tree(feed, check, 3, base, log=quiet, clock=clock)
     first, again = calls  # first on the rows before the quarter, then on all of them
     assert isinstance(first[0], screen.Subset)
     assert np.array_equal(first[0].rows.numpy(), before)
@@ -1201,11 +1354,18 @@ def test_the_tree_s_epochs_are_chosen_on_the_quarter_then_it_learns_on_all_rows(
     )
     for state, losses in zip(states, found["check"], strict=True):
         assert losses == screen.sample_losses(feed, quarter, screen.tree_logits(state))
+    # the scales, chosen on the quarter by the tree of the epoch kept, before it saw the quarter
+    chooser = screen.tree_logits(states[found["epochs"] - 1])
+    wanted_scales = screen.chosen_scales(
+        *screen.scale_losses(feed, quarter, chooser, base)
+    )
+    assert found["scales"] == wanted_scales
+    assert set(found["scales"]) == set(screen.CHANCES)
     wanted = real(feed, screen.DECAY, screen.SEED, found["epochs"], lambda e, p: None)
     assert all(torch.equal(params[k], wanted[k]) for k in wanted)
-    assert set(clock) == {"choose", "check", "refit"}
+    assert set(clock) == {"choose", "check", "scales", "refit"}
     with pytest.raises(ValueError, match="before"):
-        screen.learned_tree(feed, np.zeros(len(check), dtype=bool), 1, log=quiet)
+        screen.learned_tree(feed, np.zeros(len(check), dtype=bool), 1, base, log=quiet)
 
 
 def test_the_tree_learns_again_for_the_epochs_kept_not_for_all(
@@ -1225,10 +1385,28 @@ def test_the_tree_learns_again_for_the_epochs_kept_not_for_all(
         return 1
 
     monkeypatch.setattr(screen, "kept_epoch", first_is_best)
-    params, found = screen.learned_tree(feed, check, 3, log=quiet)
+    base = rates(9)
+    params, found = screen.learned_tree(feed, check, 3, base, log=quiet)
     assert seen == [3] and found["epochs"] == 1 and len(found["check"]) == 3
     wanted = tree.learn(feed, screen.DECAY, screen.SEED, 1, lambda e, p: None)
     assert all(torch.equal(params[k], wanted[k]) for k in wanted)
+    states = []  # the tree after each epoch on the rows before the quarter
+    tree.learn(
+        screen.Subset(feed, np.flatnonzero(~check)),
+        screen.DECAY,
+        screen.SEED,
+        3,
+        lambda e, p: states.append({k: v.clone() for k, v in p.items()}),
+    )
+    quarter = np.flatnonzero(check)
+
+    def scales_by(state):
+        return screen.chosen_scales(
+            *screen.scale_losses(feed, quarter, screen.tree_logits(state), base)
+        )
+
+    assert found["scales"] == scales_by(states[0])
+    assert found["scales"] != scales_by(states[2])
 
 
 def test_screen_and_tree_agree_on_the_market_s_columns():
@@ -1237,6 +1415,15 @@ def test_screen_and_tree_agree_on_the_market_s_columns():
 
     assert screen.MARKET_COLUMNS == tree.MARKET_COLUMNS and screen.INPUTS == tree.INPUTS
     assert screen.QUANTILES == tree.QUANTILES and screen.MOST == tree.MOST
+
+
+def rates(seed: int) -> dict:
+    """Made-up rates of up at the small screen's 64 horizons, none at the last four."""
+    rng = np.random.default_rng(seed)
+    found = {c: rng.uniform(0.45, 0.55, 64) for c in screen.CHANCES}
+    for rate in found.values():
+        rate[60:] = np.nan
+    return found
 
 
 def tiny_tree(monkeypatch) -> None:
@@ -1277,9 +1464,20 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learn_does(
     assert kept in (1, 2) and len(record["tree"]["check"]) == 2
     _, judge_feed = screen.feeds(learn, judge)
     picked = screen.sample(judge_feed.count, screen.SAMPLE)
+    assert learned["scales"] == screen.scales_of(record["tree"])
+    base = {c: learned["arrays"][f"base_{c}"] for c in screen.CHANCES}
+    calibrate = screen.calibrated(learned["scales"], base, torch.device("cpu"))
     assert record["judged_loss"]["tree"] == screen.sample_losses(
-        judge_feed, picked, screen.tree_logits(learned["params"])
+        judge_feed, picked, screen.tree_logits(learned["params"], calibrate)
     )
+    assert (
+        record["judged_loss"]["tree"]["up"]
+        != screen.sample_losses(
+            judge_feed, picked, screen.tree_logits(learned["params"])
+        )["up"]
+    )  # the scales were used
+    assert all(len(s) == 4 for s in learned["scales"].values())
+    assert record["settings"]["scales"] == [0.01, 2.0, 200]
     ruler = screen.Ruler(learned["arrays"], torch.device("cpu"))
     assert record["judged_loss"]["ruler"] == screen.sample_losses(
         judge_feed, picked, screen.as_logits(ruler.forecast)
@@ -1304,6 +1502,7 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learn_does(
         "range",
         "choose",
         "check",
+        "scales",
         "refit",
         "cuts",
         "karne",
@@ -1325,6 +1524,7 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learn_does(
         np.array_equal(back["arrays"][k], v, equal_nan=True)
         for k, v in learned["arrays"].items()
     )
+    assert back["scales"] == learned["scales"]
     with pytest.raises(SystemExit, match="not the latest screen's"):
         screen.kept(tmp_path, "2026-12-01 11:00", torch.device("cpu"))
 
@@ -1336,8 +1536,17 @@ def test_the_tree_without_qqq_is_judged_beside_the_screen_s(monkeypatch):
     monkeypatch.setattr(screen, "EPOCHS", 1)
     monkeypatch.setattr(screen.net_harness, "device", lambda: torch.device("cpu"))
     learn, judge = learning_tables(), judged_tables()
-    _, learned = screen.screened(learn, judge, epochs=1, log=quiet)
+    first, learned = screen.screened(learn, judge, epochs=1, log=quiet)
+    given, real = [], screen.calibrated
+
+    def calibrated(scales, base, device):  # which scales each forecaster is given
+        given.append(scales)
+        return real(scales, base, device)
+
+    monkeypatch.setattr(screen, "calibrated", calibrated)
     record = screen.blind_screened(learn, judge, learned, log=quiet)
+    # the screen's tree with the screen's scales, the tree without QQQ with its own
+    assert given == [learned["scales"], screen.scales_of(record["tree"])]
     k = record["karne"]
     assert set(k["forecasters"]) == {"tree", "without QQQ", "ruler"}
     assert "market_move" not in k["forecasters"]["without QQQ"]
@@ -1350,3 +1559,26 @@ def test_the_tree_without_qqq_is_judged_beside_the_screen_s(monkeypatch):
         screen.WithoutQQQ(feed), screen.DECAY, screen.SEED, 1, lambda e, p: 0
     )
     assert all(torch.equal(record["params"][k], blind[k]) for k in blind)
+    # its scales chosen on the quarter by its own tree, which never saw QQQ's moves
+    check = learn[0]["day"] >= screen.CHECK_FROM.toordinal()
+    states = []
+    tree.learn(
+        screen.Subset(screen.WithoutQQQ(feed), np.flatnonzero(~check)),
+        screen.DECAY,
+        screen.SEED,
+        1,
+        lambda e, p: states.append({k: v.clone() for k, v in p.items()}),
+    )
+    base = {c: learned["arrays"][f"base_{c}"] for c in screen.CHANCES}
+    found = screen.scale_losses(
+        screen.WithoutQQQ(feed),
+        np.flatnonzero(check),
+        screen.tree_logits(states[0]),
+        base,
+    )
+    assert record["tree"]["scales"] == screen.chosen_scales(*found)
+    # and the screen's tree beside it, with the screen's own scales, judged as the screen did
+    np.testing.assert_array_equal(
+        k["forecasters"]["tree"]["up"]["loss"],
+        first["karne"]["forecasters"]["tree"]["up"]["loss"],
+    )
