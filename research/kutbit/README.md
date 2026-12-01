@@ -27,7 +27,8 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; the tree's feed reads it |
 | The tree's feed: each row's inputs, and at every horizon the targets of the six specialists and the market expert, gathered on the GPU | `tree_data.py` | built and checked; the tree learns from it |
 | The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80% |
-| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | written; Efe runs the smoke, the placebo and the screen, about half an hour each |
+| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run twice on 1 December: with its epochs chosen on 2017's last quarter, the return beat its ridge at 246 of 389 horizons, the size, the worst and best moments and the range at 359-383, the direction at 128; its chances were still too sure, and nothing paid its own cost |
+| The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -419,6 +420,26 @@ themselves: its Brier score was worse than the rate of up's in every band. The s
 their own cost nowhere. Every part's loss on the judged days was lowest after the first epoch:
 from the second, the tree learned 2016-2017 by heart. Hence the check quarter, which chooses the
 epochs without looking at 2018.
+
+The second screen, on 1 December 2026, chose the epochs on the check quarter: every KUTBIT part's
+loss there was lowest after the first epoch, so one was kept. The placebo passed. Against their
+rulers on 2018:
+- the return was ahead at 246 of the 389 horizons and behind at one. Its margin was 0.0005 at
+  1-5 minutes (t 0.4) and 0.0086 to 0.0252 at 6-389 minutes (t 2.3 to 4.4). Its own correlation
+  was 0.0148 to 0.0181 at 1-60 minutes;
+- the size was ahead at 371 horizons, the worst moment at 383, the best at 359 and the range at
+  377. 9.8-11.5% of the moves fell below the range's 10% and 8.8-9.6% above its 90%, against 10%
+  each when right;
+- the direction was ahead at 128 horizons, but behind the ridge at 1-5 minutes (t −2.8). Its
+  chances were still too sure: in each band its Brier score was worse than the rate of up's
+  (t −2.7 to −4.2). At 16-30 minutes they ran from 0.46 to 0.55, while up came 0.48 to 0.51;
+- the strongest 1% paid their own cost nowhere: the tree's lost 0.74 to 2.51 bps a signal after
+  it, the ridge's 1.69 to 14.2;
+- the market expert's direction was behind its ridge at 1-5 minutes (t −6.7).
+
+The tree kept is the first screen's tree after its first epoch: the rule was new, its choice the
+same. Next come temperature scaling for the chances, an average of the weights with patience,
+and a seed ensemble, each chosen on the check quarter (`TECHNIQUES.md`).
 
 ## The hedge study
 
