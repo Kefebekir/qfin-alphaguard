@@ -353,9 +353,22 @@ PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
 of 0.1, for as many epochs, at most 10, as did best on the learning years' last quarter. It first
 learns on the rows before 1 October 2017; after each epoch its loss on the quarter from then on
 is taken, and the epoch whose horizon KUTBITs' losses add up to the least is kept (the market
-expert's do not choose). Then it learns again on all of 2016-2017 for that many epochs. Every
-horizon KUTBIT is judged on 2018, days it never saw, against a ruler of its own: at each horizon and for each target, a ridge fitted the skill test's way on
-the same rows and inputs, at the pairs where the KUTBIT is awake. One pass over the learning
+expert's do not choose). Then it learns again on all of 2016-2017 for that many epochs.
+
+Its chances are then scaled (temperature scaling; Guo et al., ICML 2017). A chance's logit l
+becomes b + s·(l − b), where b is the logit of the learning rows' rate of up at its horizon:
+- a scale s below 1 pulls the tree's chances toward that rate, and above 1 pushes them away;
+- at each horizon their order is kept, so the correlations and the strongest 1% are unchanged;
+  only the Brier score and the calibration move;
+- for each chance and band, the scale kept is the one from 0.01 to 2, in steps of 0.01, whose
+  cross-entropy on the quarter is least. The tree that chooses it is the one as it stood after
+  the epochs kept, before it had seen the quarter;
+- the chances are pulled toward the rate of up, not toward one half, because that rate is 0.495
+  for a stock at 1-5 minutes and 0.48 to 0.56 for QQQ.
+
+Every horizon KUTBIT is judged on 2018, days it never saw, against a ruler of its own: at each
+horizon and for each target, a ridge fitted the skill test's way on the same rows and inputs,
+at the pairs where the KUTBIT is awake. One pass over the learning
 rows, taken in order of the minutes they have left, gives every horizon its own rows' moments.
 A ridge's penalty is chosen for each band and target by fitting on 2016 and judging on 2017, so
 2018 is looked at once. The direction's ruler is the ridge's chance, beside the learning rows'
@@ -387,9 +400,12 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 ```
 
 - `smoke`: the first 30 random-walk days of each year and of the check quarter through every
-  step, timed; it shows no score. On the laptop it takes about three minutes and puts a full
-  screen at about 34 minutes if one epoch is kept and 54 if all ten are: the ten epochs on the
-  rows before the quarter take about 20, the ruler 4.5 and the karne 2.5.
+  step, timed; it shows no score. On the laptop it takes about four minutes and puts a full
+  screen at about 36 minutes if one epoch is kept and 56 if all ten are: the ten epochs on the
+  rows before the quarter take about 20, the ruler 4.5, the chances' scales under 2 and the
+  karne 2.5. On the walks the scales it chose were 0.04-0.23 for a stock's direction and
+  0.01-0.04 for QQQ's: where nothing can be known, the quarter pulls the chances nearly all the
+  way to the rate of up.
 - `placebo`: the screen on random walks. No direction measure (each day's correlation of the
   return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
   them, and the strongest 1%) may reach |t| 3 in any band. Losses are shown, not gated: a
@@ -404,8 +420,11 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 The records and the page, `screen.html`, are in `data/kutbit/screen/`. On made-up sessions the
 tests check every horizon's moments, fits, penalty, range points, sums and measures against
 numpy and the skill test's own functions; that the epochs are chosen on the quarter's own rows,
-each epoch's loss from the tree as it then stood; and that the tree it keeps is `tree.learn`'s
-bit for bit. 67 planted bugs are each caught. The tests that need PyTorch run in `data/llmenv`:
+each epoch's loss from the tree as it then stood; that each scale's cross-entropy on the quarter
+is every pair's own, that each band keeps the scale whose loss over its pairs is least, and that
+the scales come from the tree of the epoch kept; and that the tree it keeps is `tree.learn`'s
+bit for bit, judged with its scales. 103 planted bugs are each caught. The tests that need
+PyTorch run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py
