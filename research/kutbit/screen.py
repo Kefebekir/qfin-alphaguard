@@ -86,7 +86,11 @@ FIT_YEAR, CHOOSE_YEAR = LEARN_YEARS
 # the learning years' last quarter, on which the tree's epochs are chosen
 CHECK_FROM = date(2017, 10, 1)
 JUDGE_YEAR = 2018
-SEED, EPOCHS, DECAY = 1, 10, 0.1  # the tree's; EPOCHS, the most it may keep
+SEED, EPOCHS, DECAY = 1, 10, 0.1  # the tree's; EPOCHS, the most it may learn
+# the epochs the quarter's loss may go without a new least before the tree stops learning
+PATIENCE = 2
+# the tree's weights after an epoch: as they stand, or their average over the steps so far
+WAYS = ("last", "average")
 MOST = curve_data.MOST  # the longest horizon, 389 minutes
 # the six commanders' bands
 BANDS = ((1, 5), (6, 15), (16, 30), (31, 60), (61, 120), (121, MOST))
@@ -716,15 +720,21 @@ def scales_of(chosen: dict) -> dict:
     return {c: found["scale"] for c, found in chosen["scales"].items()}
 
 
-def kept_epoch(losses: list[dict]) -> int:
-    """The epoch, counted from 1, whose CHOSEN_BY losses add up to the least; a tie keeps the
-    earlier."""
-    totals = [sum(found[part] for part in CHOSEN_BY) for found in losses]
-    best = 0
-    for i, total in enumerate(totals):
-        if total < totals[best]:
-            best = i
-    return best + 1
+def kept_choice(losses: list[dict]) -> tuple[int, str]:
+    """The epoch, counted from 1, and the way of WAYS whose CHOSEN_BY losses add up to the
+    least; a tie keeps the earlier epoch, and within an epoch the earlier way."""
+    least, kept = math.inf, (1, WAYS[0])
+    for epoch, found in enumerate(losses, start=1):
+        for way in WAYS:
+            total = sum(found[way][part] for part in CHOSEN_BY)
+            if total < least:
+                least, kept = total, (epoch, way)
+    return kept
+
+
+def copied(params: dict) -> dict:
+    """The weights as they stand now, which learning goes on to change."""
+    return {k: v.detach().clone() for k, v in params.items()}
 
 
 def learned_tree(
@@ -735,17 +745,19 @@ def learned_tree(
     log=print,
     clock: dict | None = None,
 ):
-    """The tree's epochs and its chances' scales, chosen on the learning rows' last quarter,
-    and the tree learned for those epochs; `check` marks the learning rows from CHECK_FROM on,
+    """The tree's epochs, its way and its chances' scales, chosen on the learning rows' last
+    quarter, and the tree learned for them; `check` marks the learning rows from CHECK_FROM on,
     and `base` gives each chance's rate of up on the learning rows at each horizon.
 
-    The tree first learns, as tree.learn learns it with SEED and DECAY, on the learning rows
-    before the quarter for `epochs` epochs, and after each its loss on the quarter is taken,
-    part by part. The epoch whose CHOSEN_BY parts add up to the least is kept. The tree as it
-    then stood, before it had seen the quarter, chooses each chance's scale in each band on
-    the quarter (chosen_scales). The tree learns again on all the learning rows for the epochs
-    kept. The judged year is not looked at. `clock` gets the seconds of each learning, of the
-    losses and of the scales."""
+    The tree first learns (tree.learning, with SEED and DECAY) on the learning rows before the
+    quarter, one epoch at a time, for at most `epochs`. After each epoch its loss on the
+    quarter is taken, part by part, in both of WAYS: with its weights as they stand ("last")
+    and with their average ("average"). Once PATIENCE epochs in a row bring no new least, it
+    stops. The epoch and the way whose CHOSEN_BY parts add up to the least are kept. The tree
+    as it then stood, before it had seen the quarter, chooses each chance's scale in each band
+    on the quarter (chosen_scales). The tree learns again on all the learning rows for the
+    epochs kept, and keeps the weights of the way kept. The judged year is not looked at.
+    `clock` gets the seconds of each learning, of the losses and of the scales."""
     import tree
 
     before, quarter = np.flatnonzero(~check), np.flatnonzero(check)
@@ -753,28 +765,46 @@ def learned_tree(
         raise ValueError(
             f"the learning rows must hold days before {CHECK_FROM} and after"
         )
-    losses, states, started, looked = [], [], time.time(), [0.0]
-
-    def after(epoch, params):
+    losses, states, started, looked = [], [], time.time(), 0.0
+    steps = tree.learning(Subset(feed, before), DECAY, SEED)
+    next(steps)  # the weights as they start
+    least, since = math.inf, 0
+    for epoch in range(1, epochs + 1):
+        params, average = next(steps)
         began = time.time()
-        states.append({k: v.detach().clone() for k, v in params.items()})
-        losses.append(sample_losses(feed, quarter, tree_logits(params)))
-        looked[0] += time.time() - began
-        log(
-            f"  the tree: epoch {epoch} of {epochs} on the rows before {CHECK_FROM} "
-            f"({time.time() - started:.0f} s), its loss on the quarter "
-            f"{sum(losses[-1][part] for part in CHOSEN_BY):.5f}"
+        ways = {"last": params, "average": average}
+        states.append({way: copied(w) for way, w in ways.items()})
+        losses.append(
+            {
+                way: sample_losses(feed, quarter, tree_logits(w))
+                for way, w in ways.items()
+            }
         )
-
-    tree.learn(Subset(feed, before), DECAY, SEED, epochs, after)
-    chose = time.time() - started - looked[0]
-    kept = kept_epoch(losses)
+        looked += time.time() - began
+        totals = {
+            way: sum(found[part] for part in CHOSEN_BY)
+            for way, found in losses[-1].items()
+        }
+        log(
+            f"  the tree: epoch {epoch} of at most {epochs} on the rows before {CHECK_FROM} "
+            f"({time.time() - started:.0f} s), its loss on the quarter "
+            + ", ".join(f"{way} {total:.5f}" for way, total in totals.items())
+        )
+        if min(totals.values()) < least:
+            least, since = min(totals.values()), 0
+        else:
+            since += 1
+            if since >= PATIENCE:
+                break
+    chose = time.time() - started - looked
+    kept, way = kept_choice(losses)
     began = time.time()
-    found, pairs = scale_losses(feed, quarter, tree_logits(states[kept - 1]), base)
+    found, pairs = scale_losses(feed, quarter, tree_logits(states[kept - 1][way]), base)
     scales = chosen_scales(found, pairs)
     scaled = time.time() - began
     log(
-        f"  the tree: {kept} of {epochs} epochs kept; the chances' scales "
+        f"  the tree: epoch {kept} of {len(losses)} kept, its {way} weights; the chances' "
+        "scales "
         + "; ".join(
             f"{c} " + ", ".join(f"{s:.2f}" for s in found_["scale"])
             for c, found_ in scales.items()
@@ -782,15 +812,26 @@ def learned_tree(
         + f" ({scaled:.0f} s); it learns again on all the rows"
     )
     began = time.time()
-    params = tree.learn(feed, DECAY, SEED, kept, lambda epoch, params: None)
+    steps = tree.learning(feed, DECAY, SEED)
+    next(steps)
+    for _ in range(kept):
+        params, average = next(steps)
+    params = copied(params if way == "last" else average)
     if clock is not None:
         clock |= {
             "choose": chose,
-            "check": looked[0],
+            "check": looked,
             "scales": scaled,
             "refit": time.time() - began,
         }
-    return params, {"epochs": kept, "check": losses, "scales": scales}
+    return params, {
+        "epochs": kept,
+        "way": way,
+        "run": len(losses),
+        "average": tree.AVERAGE,
+        "check": losses,
+        "scales": scales,
+    }
 
 
 # --- the karne ------------------------------------------------------------------------------
@@ -1366,6 +1407,8 @@ def settings(epochs: int) -> dict:
         "epochs": epochs,
         "check_from": CHECK_FROM.isoformat(),
         "chosen_by": list(CHOSEN_BY),
+        "patience": PATIENCE,
+        "ways": list(WAYS),
         "scales": [SCALES[0], SCALES[-1], len(SCALES)],
         "decay": DECAY,
         "bands": [list(b) for b in BANDS],
@@ -1508,17 +1551,18 @@ def write(folder: Path, name: str, record: dict) -> Path:
     return path
 
 
-def work_of(rows: dict, epochs: int, kept: int) -> dict:
-    """What each step reads: some rows, or rows for some epochs, or a set number of rows; the
-    fits are the same whatever the rows."""
+def work_of(rows: dict, run: int, kept: int) -> dict:
+    """What each step reads, when the tree learns `run` epochs on the rows before the quarter
+    and keeps `kept`: some rows, or rows for some epochs, or a set number of rows; the fits
+    are the same whatever the rows. The quarter is read in each of WAYS after each epoch."""
     return {
         "load": rows["learning"] + rows["judged"],
         "moments": rows["learning"],
         "fits": 1,
         "choice": rows["learning"],
         "range": min(RANGE_SAMPLE, rows["learning"]),
-        "choose": rows["before"] * epochs,
-        "check": rows["quarter"] * epochs,
+        "choose": rows["before"] * run,
+        "check": rows["quarter"] * run * len(WAYS),
         "scales": rows["quarter"],
         "refit": rows["learning"] * kept,
         "cuts": min(SAMPLE, rows["judged"]),
@@ -1531,10 +1575,20 @@ def estimated(t: dict, smaller: dict, full: dict) -> float:
     return sum(t[step] * full[step] / smaller[step] for step in t)
 
 
+def estimates(t: dict, rows: dict, learned: dict, full: dict) -> tuple[float, float]:
+    """A full screen's seconds from a smaller run's steps `t` on its `rows`, its tree having
+    learned and kept the epochs `learned` says: if the first epoch is kept, so that PATIENCE
+    more are learned, and if all EPOCHS are learned and kept."""
+    smaller = work_of(rows, learned["run"], learned["epochs"])
+    fewest = estimated(t, smaller, work_of(full, min(EPOCHS, 1 + PATIENCE), 1))
+    return fewest, estimated(t, smaller, work_of(full, EPOCHS, EPOCHS))
+
+
 def smoke(data: Path, log=print) -> dict:
     """Every step on the random walks' first SMOKE_DAYS sessions of each year and of the check
     quarter, one epoch, timed; and how long a full screen would take, from what each step
-    reads, if one epoch is kept and if all EPOCHS are."""
+    reads: if the first epoch is kept, so that PATIENCE more are learned, and if all EPOCHS
+    are learned and kept."""
     began = time.time()
     learn_tables = tables(data, "random", LEARN_YEARS, SMOKE_DAYS)
     judge_tables = tables(data, "random", (JUDGE_YEAR,), SMOKE_DAYS)
@@ -1554,9 +1608,7 @@ def smoke(data: Path, log=print) -> dict:
         "quarter": quarter,
     }
     t, rows = record["timing"], record["rows"]
-    smaller = work_of(rows, 1, record["tree"]["epochs"])
-    fewest = read + estimated(t, smaller, work_of(full, EPOCHS, 1))
-    most = read + estimated(t, smaller, work_of(full, EPOCHS, EPOCHS))
+    fewest, most = (read + e for e in estimates(t, rows, record["tree"], full))
     finite = all(
         all(math.isfinite(x) for x in record["ruler"][side]) for side in ("low", "high")
     )
@@ -1712,36 +1764,39 @@ def strip_svg(margins: dict, specs, title: str) -> str:
 
 
 def curve_svg(
-    totals: list[float],
+    lines: dict[str, list[float]],
     level: float | None = None,
-    kept: int | None = None,
+    kept: tuple[int, str] | None = None,
     what: str = "the tree's loss",
 ) -> str:
-    """A loss after each epoch, one line; a level beside it, if given; the epoch kept, if
-    given, marked."""
-    if not totals:
+    """A loss after each epoch, a line for each of `lines`, the first solid and the others
+    dashed, each named at its end; a level beside them, if given; and the epoch kept, on its
+    line, if given, marked."""
+    lines = {name: totals for name, totals in lines.items() if totals}
+    if not lines:
         return ""
     level = math.nan if level is None else level
-    values = totals + ([level] if math.isfinite(level) else [])
+    values = [v for totals in lines.values() for v in totals]
+    values += [level] if math.isfinite(level) else []
     low, high = min(values), max(values)
     pad = (high - low) * 0.1 or 1e-6
     low, high = low - pad, high + pad
-    width, height, left, bottom = 600.0, 180.0, 64, 24
+    width, height, left, bottom, right = 600.0, 180.0, 64, 24, 120
+    epochs = max(len(totals) for totals in lines.values())
 
     def x(i):
-        return left + (width - left - 10) * (i / max(len(totals) - 1, 1))
+        return left + (width - left - right) * (i / max(epochs - 1, 1))
 
     def y(v):
         return 8 + (height - bottom - 8) * (1 - (v - low) / (high - low))
 
-    points = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(totals))
     parts = [
         (
             f'<svg viewBox="0 0 {width:.0f} {height:.0f}" width="100%" role=img '
             f'aria-label="{html.escape(what)} by epoch">'
         ),
         (
-            f'<line x1="{left}" x2="{width - 10}" y1="{height - bottom}" '
+            f'<line x1="{left}" x2="{width - right}" y1="{height - bottom}" '
             f'y2="{height - bottom}" stroke="var(--axis)" stroke-width=1 />'
         ),
     ]
@@ -1751,30 +1806,57 @@ def curve_svg(
         )
     if math.isfinite(level):
         parts.append(
-            f'<line x1="{left}" x2="{width - 10}" y1="{y(level):.1f}" y2="{y(level):.1f}" '
-            'stroke="var(--muted)" stroke-width=1 />'
-            f'<text x="{width - 12}" y="{y(level) - 4:.1f}" text-anchor=end>the ruler</text>'
+            f'<line x1="{left}" x2="{width - right}" y1="{y(level):.1f}" '
+            f'y2="{y(level):.1f}" stroke="var(--muted)" stroke-width=1 />'
+            f'<text x="{width - right + 6}" y="{y(level) + 4:.1f}">the ruler</text>'
         )
-    parts.append(
-        f'<polyline points="{points}" fill=none stroke="var(--line)" stroke-width=2 '
-        "stroke-linejoin=round stroke-linecap=round />"
-    )
-    for i, v in enumerate(totals):
-        tip = f"epoch {i + 1}|{what} {v:.5f}" + (
-            f"|the ruler's {level:.5f}" if math.isfinite(level) else ""
-        )
-        if kept == i + 1:
-            tip += "|kept"
-            parts.append(
-                f'<text x="{x(i):.1f}" y="{y(v) - 10:.1f}" text-anchor=middle>kept</text>'
-            )
+    for i in range(epochs):
         parts.append(
-            f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r=4 fill="var(--line)" '
-            f'stroke="var(--surface)" stroke-width=2 tabindex=0 data-tip="{html.escape(tip)}"/>'
             f'<text x="{x(i):.1f}" y="{height - 6}" text-anchor=middle>{i + 1}</text>'
         )
+    for n, (name, totals) in enumerate(lines.items()):
+        points = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(totals))
+        dashes = "" if n == 0 else " stroke-dasharray='6 4'"
+        parts.append(
+            f'<polyline points="{points}" fill=none stroke="var(--line)" stroke-width=2 '
+            f"stroke-linejoin=round stroke-linecap=round{dashes} />"
+            f'<text x="{x(len(totals) - 1) + 8:.1f}" y="{y(totals[-1]) + 4:.1f}">'
+            f"{html.escape(name)}</text>"
+        )
+        for i, v in enumerate(totals):
+            tip = f"epoch {i + 1}, {name}|{what} {v:.5f}" + (
+                f"|the ruler's {level:.5f}" if math.isfinite(level) else ""
+            )
+            if kept == (i + 1, name):
+                tip += "|kept"
+                parts.append(
+                    f'<text x="{x(i):.1f}" y="{y(v) - 10:.1f}" text-anchor=middle>kept</text>'
+                )
+            parts.append(
+                f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r=4 fill="var(--line)" '
+                f'stroke="var(--surface)" stroke-width=2 tabindex=0 '
+                f'data-tip="{html.escape(tip)}"/>'
+            )
     parts.append("</svg>")
     return "".join(parts)
+
+
+# how the page names each way of the tree's weights
+WAY_NAMES = {"last": "as they stand", "average": "their average"}
+
+
+def check_lines(found: dict) -> tuple[dict, tuple[int, str]]:
+    """The KUTBITs' loss on the quarter after each epoch, a line for each way of the weights,
+    and the epoch and line kept; from a record of before the average, one line."""
+    check = found["check"]
+    if check and "last" in check[0]:
+        lines = {
+            WAY_NAMES[way]: [sum(e[way][p] for p in CHOSEN_BY) for e in check]
+            for way in WAYS
+        }
+        return lines, (found["epochs"], WAY_NAMES[found["way"]])
+    lines = {WAY_NAMES["last"]: [sum(e[p] for p in CHOSEN_BY) for e in check]}
+    return lines, (found["epochs"], WAY_NAMES["last"])
 
 
 PARTS = NAMES | {"low": "range, its 10%", "high": "range, its 90%"}
@@ -1989,19 +2071,36 @@ def screen_section(record: dict, title: str) -> list[str]:
     settings_ = record["settings"]
     if "tree" in record:  # its epochs chosen on the learning years' last quarter
         kept = record["tree"]["epochs"]
+        way = WAY_NAMES[record["tree"].get("way", "last")]
         epochs = (
             f"at most {settings_['epochs']} epochs, {kept} kept on the learning years' "
-            f"last quarter, from {settings_['check_from']}"
+            f"last quarter, from {settings_['check_from']}, the weights {way}"
         )
-        totals = [sum(e[p] for p in CHOSEN_BY) for e in record["tree"]["check"]]
+        lines, marked = check_lines(record["tree"])
         learning = [
-            f"<h3>The tree's epochs, chosen on the learning years' last quarter: {kept} kept</h3>",
             (
-                "<p class=note>The horizon KUTBITs' loss on the quarter after each epoch of "
-                "learning on the rows before it. The tree then learned again on all the "
-                "learning rows for the epochs kept; the judged days were not looked at.</p>"
+                "<h3>The tree's epochs, chosen on the learning years' last quarter: "
+                f"{kept} kept, the weights {way}</h3>"
             ),
-            curve_svg(totals, None, kept, "the KUTBITs' loss on the quarter"),
+            (
+                (
+                    "<p class=note>The horizon KUTBITs' loss on the quarter after each epoch "
+                    "of learning on the rows before it: with the weights as they stood "
+                    "(solid) and with their average over the steps so far (dashed). Learning "
+                    "stopped once the quarter went "
+                    f"{settings_.get('patience', PATIENCE)} epochs without a new least. "
+                )
+                if "way" in record["tree"]
+                else (
+                    "<p class=note>The horizon KUTBITs' loss on the quarter after each epoch "
+                    "of learning on the rows before it. "
+                )
+            )
+            + (
+                "The tree then learned again on all the learning rows for the epochs kept; "
+                "the judged days were not looked at.</p>"
+            ),
+            curve_svg(lines, None, marked, "the KUTBITs' loss on the quarter"),
             "<h3>The judged days' loss, part by part: the tree kept against the ruler</h3>",
             judged_loss_table(record["judged_loss"]),
         ]
@@ -2024,7 +2123,7 @@ def screen_section(record: dict, title: str) -> list[str]:
         learning = [
             "<h3>The tree's learning: its loss on a sample of the judged days</h3>",
             curve_svg(
-                [sum(e.values()) for e in record["curve"]],
+                {"the tree's loss": [sum(e.values()) for e in record["curve"]]},
                 sum(record["ruler_loss"].values())
                 if record.get("ruler_loss")
                 else None,
@@ -2072,7 +2171,11 @@ def blind_section(record: dict, title: str) -> list[str]:
             "the screen's tree on the same days: blue where the tree without QQQ is ahead.</p>"
         ),
         (
-            f"<p class=note>Its epochs chosen the same way: {record['tree']['epochs']} kept.</p>"
+            (
+                "<p class=note>Its epochs chosen the same way: "
+                f"{record['tree']['epochs']} kept, the weights "
+                f"{WAY_NAMES[record['tree'].get('way', 'last')]}.</p>"
+            )
             if "tree" in record
             else ""
         ),

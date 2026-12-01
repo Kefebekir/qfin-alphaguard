@@ -351,10 +351,15 @@ PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
 ## The screen
 
 `screen.py` is the tree's screen, step 2c. The tree learns on 2016-2017 with one seed and a decay
-of 0.1, for as many epochs, at most 10, as did best on the learning years' last quarter. It first
-learns on the rows before 1 October 2017; after each epoch its loss on the quarter from then on
-is taken, and the epoch whose horizon KUTBITs' losses add up to the least is kept (the market
-expert's do not choose). Then it learns again on all of 2016-2017 for that many epochs.
+of 0.1, for as many epochs, at most 10, as did best on the learning years' last quarter:
+- it first learns on the rows before 1 October 2017;
+- after each epoch its loss on the quarter from then on is taken twice: with its weights as they
+  stand, and with their average over every step so far, mostly the last 1,000
+  (`TREE_GUIDE.md`, step 6);
+- it stops once two epochs in a row bring no new least;
+- the epoch and the weights, as they stand or averaged, whose horizon KUTBITs' losses add up to
+  the least are kept (the market expert's do not choose);
+- then it learns again on all of 2016-2017 for that many epochs and keeps the same weights.
 
 Its chances are then scaled (temperature scaling; Guo et al., ICML 2017). A chance's logit l
 becomes b + s·(l − b), where b is the logit of the learning rows' rate of up at its horizon:
@@ -401,12 +406,16 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 ```
 
 - `smoke`: the first 30 random-walk days of each year and of the check quarter through every
-  step, timed; it shows no score. On the laptop it takes about four minutes and puts a full
-  screen at about 36 minutes if one epoch is kept and 56 if all ten are: the ten epochs on the
-  rows before the quarter take about 20, the ruler 4.5, the chances' scales under 2 and the
-  karne 2.5. On the walks the scales it chose were 0.04-0.23 for a stock's direction and
-  0.01-0.04 for QQQ's: where nothing can be known, the quarter pulls the chances nearly all the
-  way to the rate of up.
+  step, timed; it shows no score. On the laptop it takes about four minutes.
+  - It puts a full screen at about 20 minutes if the first epoch is kept, so that two more are
+    learned, and at 60 if all ten are learned and kept.
+  - Each epoch on the rows before the quarter takes about 2 minutes, and reading the quarter
+    after it, in both ways, 0.7. Learning again on all the rows takes 2.3 an epoch.
+  - The ruler takes 5, the chances' scales under 2 and the karne 2.5.
+  - On the walks the average's loss on the quarter was a little below the weights' (3.6099
+    against 3.6117), so the average was kept.
+  - The scales chosen there were 0.07-0.58 for a stock's direction and 0.01-0.09 for QQQ's.
+    Where nothing can be known, the chances stay near the rate of up.
 - `placebo`: the screen on random walks. No direction measure (each day's correlation of the
   return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
   them, and the strongest 1%) may reach |t| 3 in any band. Losses are shown, not gated: a
@@ -423,9 +432,11 @@ tests check every horizon's moments, fits, penalty, range points, sums and measu
 numpy and the skill test's own functions; that the epochs are chosen on the quarter's own rows,
 each epoch's loss from the tree as it then stood; that each scale's cross-entropy on the quarter
 is every pair's own, that each band keeps the scale whose loss over its pairs is least, and that
-the scales come from the tree of the epoch kept; and that the tree it keeps is `tree.learn`'s
-bit for bit, judged with its scales. 103 planted bugs are each caught. The tests that need
-PyTorch run in `data/llmenv`:
+the scales come from the tree of the epoch kept; that learning stops once two epochs in a row
+bring no new least, in either way; and that the tree it keeps is `tree.learning`'s, bit for
+bit, in the way kept, judged with its scales. Each change came with planted bugs, each caught:
+103 with the scales (36 new and the 67 before them), and 28 with the average and the patience
+in `tree.py` and `screen.py`. The tests that need PyTorch run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py

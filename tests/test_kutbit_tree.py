@@ -104,6 +104,7 @@ def test_step1_the_constants_are_the_tree_s():
     assert tree.MOST == td.MOST == 389
     assert tree.BATCH == 4_096 and tree.HORIZONS_A_BATCH == 64
     assert tree.RATE == 0.001 and tree.BETAS == (0.9, 0.999) and tree.EPSILON == 1e-8
+    assert tree.AVERAGE == 0.999
     assert tree.QUANTILES == (0.1, 0.9)
     assert (tree.EYE, tree.STATE, tree.IDENTITY, tree.LINE, tree.SPECIAL) == (
         256,
@@ -663,6 +664,31 @@ def test_step6_every_weight_decays_and_no_bias_does():
         )
 
 
+def test_step6_the_average_of_the_weights_by_hand(monkeypatch):
+    monkeypatch.setattr(tree, "AVERAGE", 0.5)
+    params = two_parameters()
+    average = tree.averaging(params)
+    for value in (1.0, 3.0, -2.0):  # the weights after three steps of Adam
+        with torch.no_grad():
+            for p in params.values():
+                p.fill_(value)
+        tree.averaged_step(params, average)
+    # the weights of t steps ago count 0.5^t as much as the last, and all add up to one
+    wanted = (0.25 * 1.0 + 0.5 * 3.0 + 1.0 * -2.0) / (0.25 + 0.5 + 1.0)
+    assert average["step"] == 3
+    for found in tree.mean_of(average).values():
+        assert found.reshape(-1).tolist() == pytest.approx([wanted, wanted])
+        assert not found.requires_grad
+
+
+def test_step6_after_one_step_the_average_is_the_weights():
+    params = two_parameters()
+    average = tree.averaging(params)
+    tree.averaged_step(params, average)
+    for name, found in tree.mean_of(average).items():
+        assert torch.allclose(found, params[name].detach())
+
+
 # --- step 7: learning -----------------------------------------------------------------------
 
 NOISE = 0.6  # the usual spread of the planted targets' noise
@@ -932,6 +958,75 @@ def test_step7_it_learns_from_the_feed_s_own_batches(monkeypatch):
     assert all(torch.isfinite(v).all() for v in out.values())
     total, _ = tree.loss(out | {"up": torch.logit(out["up"])}, targets)
     assert math.isfinite(total.item())
+
+
+def test_step7_learning_yields_the_start_then_learn_s_weights_epoch_by_epoch(
+    monkeypatch,
+):
+    small(monkeypatch)
+    monkeypatch.setattr(tree, "BATCH", 128)
+    monkeypatch.setattr(tree, "HORIZONS_A_BATCH", 8)
+    states = []
+    tree.learn(
+        Planted(6, 512),
+        0.01,
+        4,
+        3,
+        lambda e, p: states.append({k: v.clone() for k, v in p.items()}),
+    )
+    steps = tree.learning(Planted(6, 512), 0.01, 4)
+    start, nothing = next(steps)
+    assert nothing is None  # nothing is averaged before the first step
+    assert all(torch.equal(start[k], drawn(4)[k]) for k in start)
+    for state in states:
+        params, average = next(steps)
+        assert all(torch.equal(params[k], state[k]) for k in state)
+        assert set(average) == set(params)
+        assert not torch.equal(average["kutbit.eye"], params["kutbit.eye"])
+
+
+def test_step7_the_average_is_every_step_s_weights_weighed(monkeypatch):
+    small(monkeypatch)
+    monkeypatch.setattr(tree, "BATCH", 100)
+    monkeypatch.setattr(tree, "HORIZONS_A_BATCH", 8)
+    monkeypatch.setattr(tree, "AVERAGE", 0.9)
+    after, real = [], tree.step
+
+    def step(params, memory, decay):  # the weights after each step of Adam
+        real(params, memory, decay)
+        after.append({k: v.detach().clone() for k, v in params.items()})
+
+    monkeypatch.setattr(tree, "step", step)
+    steps = tree.learning(Planted(7, 350), 0.01, 2)
+    next(steps)
+    for epoch in (1, 2):
+        params, average = next(steps)
+        t = len(after)
+        assert t == 4 * epoch  # batches of 100, 100, 100 and 50 rows
+        weights = 0.9 ** np.arange(t - 1, -1, -1)  # the last step's weight is 0.9^0
+        weights /= weights.sum()
+        for name in params:
+            wanted = sum(
+                w * a[name].double() for w, a in zip(weights, after, strict=True)
+            )
+            np.testing.assert_allclose(
+                average[name].double().numpy(), wanted.numpy(), rtol=1e-4, atol=1e-6
+            )
+
+
+def test_step7_learning_learns_an_epoch_only_when_asked(monkeypatch):
+    small(monkeypatch)
+    monkeypatch.setattr(tree, "BATCH", 100)
+    monkeypatch.setattr(tree, "HORIZONS_A_BATCH", 8)
+    feed = Planted(8, 250)
+    steps = tree.learning(feed, 0.01, 1)
+    assert feed.asked == []
+    next(steps)  # the start: no batch yet
+    assert feed.asked == []
+    next(steps)
+    assert len(feed.asked) == 3
+    next(steps)
+    assert len(feed.asked) == 6
 
 
 # --- step 8: the forecast, once learned -----------------------------------------------------
