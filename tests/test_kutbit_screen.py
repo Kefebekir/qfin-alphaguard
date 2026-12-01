@@ -52,16 +52,19 @@ def small(mp) -> None:
     mp.setattr(screen, "CHUNK", 7)
 
 
-def made_up(seed: int, year: int, sessions: int, length: int = 61):
-    """Made-up sessions of a stock and QQQ, one a day from the 4th of January of `year`: the
-    network's rows (random inputs), their curve and their round trips."""
+def made_up(
+    seed: int, year: int, sessions: int, length: int = 61, start: date | None = None
+):
+    """Made-up sessions of a stock and QQQ, one a day from `start`, or from the 4th of January
+    of `year`: the network's rows (random inputs), their curve and their round trips."""
+    first = (start or date(year, 1, 4)).toordinal()
     rng = np.random.default_rng(seed)
     parts, days = [], []
     for i in range(sessions):
         own = curve_tests.session(rng, length, beta=1.3)
         market = curve_tests.session(rng, length, beta=0.0)
         parts.append(curve_data.session_fields(own, market))
-        days.append(np.full(length - 1, date(year, 1, 4).toordinal() + i))
+        days.append(np.full(length - 1, first + i))
     curve = {k: np.concatenate([p[k] for p in parts]) for k in curve_data.FIELDS}
     n = len(curve["o"])
     starts = np.flatnonzero(np.r_[True, curve["left"][:-1] == 0])
@@ -86,7 +89,12 @@ def joined(*tables):
 
 
 def learning_tables():
-    return joined(made_up(1, 2016, 4), made_up(2, 2017, 4))
+    """Four sessions of 2016, two of January 2017 and two of its last quarter."""
+    return joined(
+        made_up(1, 2016, 4),
+        made_up(2, 2017, 2),
+        made_up(4, 2017, 2, start=date(2017, 10, 2)),
+    )
 
 
 def judged_tables():
@@ -122,6 +130,8 @@ def test_the_settings():
     screen.checked_bands()
     assert screen.PENALTIES == skill.PENALTIES
     assert (screen.SEED, screen.EPOCHS, screen.DECAY) == (1, 10, 0.1)
+    assert screen.CHECK_FROM == date(2017, 10, 1)
+    assert screen.CHOSEN_BY == ("up", "z", "size", "worst", "best", "low", "high")
     assert screen.STRONGEST == 0.01 and screen.QUANTILES == (0.1, 0.9)
     assert screen.PROOF == 2.0 and screen.PLACEBO_T == skill.PLACEBO_T == 3.0
     assert all((HERE / name).exists() for name in screen.CODE)
@@ -187,11 +197,16 @@ def test_tables_keep_each_year_s_first_days_whole(monkeypatch):
     monkeypatch.setattr(screen.tree_data, "load", lambda data, source, years: learn)
     net, curve, paid = screen.tables(Path("nowhere"), "random", (2016, 2017), days=2)
     kept_days = np.unique(net["day"])
-    wanted = [date(y, 1, 4).toordinal() + i for y in (2016, 2017) for i in range(2)]
+    firsts = [
+        date(2016, 1, 4),
+        date(2017, 1, 4),
+        date(2017, 10, 2),
+    ]  # and the quarter's
+    wanted = [d.toordinal() + i for d in firsts for i in range(2)]
     assert kept_days.tolist() == wanted
-    assert len(net["day"]) == len(curve["o"]) == len(paid) == 4 * 60
+    assert len(net["day"]) == len(curve["o"]) == len(paid) == 6 * 60
     assert (
-        curve["left"].max() == 59 and (curve["left"] == 0).sum() == 4
+        curve["left"].max() == 59 and (curve["left"] == 0).sum() == 6
     )  # whole sessions
     every = screen.tables(Path("nowhere"), "random", (2016, 2017))
     assert all(
@@ -573,24 +588,50 @@ def test_the_placebo_asks_no_loss(where):
 
 
 def test_a_full_screen_s_time_from_a_smaller_run(monkeypatch):
-    small(monkeypatch)  # SAMPLE 150, RANGE_SAMPLE 200; EPOCHS stays 10
-    t = {
-        "load": 1.0,
-        "moments": 2.0,
-        "fits": 50.0,
-        "choice": 1.0,
-        "range": 4.0,
-        "tree": 3.0,
-        "curve": 1.0,
-        "cuts": 2.0,
-        "karne": 4.0,
-    }
-    found = screen.estimated(
-        t, {"learning": 100, "judged": 50}, {"learning": 1000, "judged": 500}, 1
+    small(monkeypatch)  # SAMPLE 150, RANGE_SAMPLE 200
+    smaller = screen.work_of(
+        {"learning": 100, "judged": 50, "before": 60, "quarter": 40}, 1, 1
     )
-    # load, moments and choice x10 rows; fits once; range x2 (200 of 1000 against 100);
-    # tree x10 rows x10 epochs; curve x3 (150 against 50) x10 epochs; cuts x3; karne x10
-    assert found == pytest.approx(10 + 30 + 50 + 8 + 300 + 30 + 6 + 40)
+    full = screen.work_of(
+        {"learning": 1000, "judged": 500, "before": 900, "quarter": 100}, 10, 3
+    )
+    assert set(smaller) == {
+        "load",
+        "moments",
+        "fits",
+        "choice",
+        "range",
+        "choose",
+        "check",
+        "refit",
+        "cuts",
+        "karne",
+    }
+    t = {step: 1.0 for step in smaller} | {"fits": 50.0}
+    # load, moments, choice and karne x10 rows; fits once; range x2 (200 of 1000 against
+    # 100); choose x15 rows (900 against 60) x10 epochs; check x2.5 rows (100 against 40) x10
+    # epochs; refit x10 rows x3 epochs; cuts x3 (150 of 500 against 50)
+    assert screen.estimated(t, smaller, full) == pytest.approx(
+        10 + 10 + 50 + 10 + 2 + 150 + 25 + 30 + 3 + 10
+    )
+
+
+def test_the_epoch_kept_is_the_one_whose_kutbit_losses_add_up_least():
+    def losses(*totals):
+        return [
+            {part: total / 7 for part in screen.CHOSEN_BY} | {"market_up": 0.7}
+            for total in totals
+        ]
+
+    assert screen.kept_epoch(losses(3.0, 2.5, 2.7)) == 2
+    assert screen.kept_epoch(losses(2.5, 2.6, 2.5)) == 1  # a tie keeps the earlier
+    assert screen.kept_epoch(losses(2.0)) == 1
+    found = losses(3.0, 2.9)
+    found[1]["market_up"] = 100.0  # the market expert's loss does not choose
+    assert screen.kept_epoch(found) == 2
+    found = losses(3.0, 2.9)
+    found[1]["low"] += 0.2  # every KUTBIT part does
+    assert screen.kept_epoch(found) == 1
 
 
 def test_the_fingerprint_marks_a_file_not_written_yet(tmp_path):
@@ -632,7 +673,7 @@ def record_of(p: dict, names: list[str], pairs: list[tuple[str, str]]) -> dict:
     return {
         "run_utc": "2026-12-01 10:00",
         "settings": screen.settings(10),
-        "rows": {"learning": 960, "judged": 1200},
+        "rows": {"learning": 960, "judged": 1200, "before": 720, "quarter": 240},
         "ruler": {
             "choice": {
                 "stock": {
@@ -643,8 +684,18 @@ def record_of(p: dict, names: list[str], pairs: list[tuple[str, str]]) -> dict:
                 },
             }
         },
-        "curve": [{"up": 0.70, "z": 0.9}, {"up": 0.69, "z": 0.88}],
-        "ruler_loss": {"up": 0.69, "z": 0.89},
+        "tree": {
+            "epochs": 2,
+            "check": [
+                {part: 0.30 for part in screen.CHOSEN_BY} | {"market_up": 0.7},
+                {part: 0.29 for part in screen.CHOSEN_BY} | {"market_up": 0.7},
+                {part: 0.31 for part in screen.CHOSEN_BY} | {"market_up": 0.7},
+            ],
+        },
+        "judged_loss": {
+            "tree": {"up": 0.6950, "z": 0.6264, "low": 0.1356},
+            "ruler": {"up": 0.6944, "z": 0.6244, "low": 0.1375},
+        },
         "karne": karne,
     }
 
@@ -686,6 +737,10 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     )
     path = screen.write(tmp_path, "screen-2026-12-01-1000", screen_record)
     page = path.read_text()
+    assert "chosen on the learning years' last quarter: 2 kept" in page
+    assert "epoch 2|the KUTBITs&#x27; loss on the quarter 2.03000|kept" in page
+    assert page.count(">kept</text>") == 1
+    assert "range, its 10%" in page and "−1.38%" in page
     assert page.startswith("<!doctype html>") and page.endswith("</html>\n")
     assert "The screen of 2026-12-01 10:00 UTC" in page
     assert "Without QQQ, 2026-12-01 11:00 UTC" in page
@@ -699,6 +754,12 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     only = tmp_path / "only"
     path = screen.write(only, "placebo", placebo)
     assert "The screen of" not in path.read_text() and "The placebo" in path.read_text()
+    before = {
+        k: v for k, v in screen_record.items() if k not in ("tree", "judged_loss")
+    }
+    before |= {"curve": [{"up": 0.70, "z": 0.9}], "ruler_loss": {"up": 0.69, "z": 0.89}}
+    path = screen.write(only, "screen-2026-12-01-1200", before)  # a record from before
+    assert "its loss on a sample of the judged days" in path.read_text()
 
 
 # --- with PyTorch ---------------------------------------------------------------------------
@@ -1087,6 +1148,89 @@ def test_the_tree_without_qqq_loses_only_qqq_s_moves(monkeypatch, ruler_parts):
     )
 
 
+def test_a_subset_is_its_rows_of_the_feed(monkeypatch, ruler_parts):
+    torch = pytest.importorskip("torch")
+    small(monkeypatch)
+    feed = ruler_parts["feed"]
+    rows = np.array([5, 70, 71, 300, 479])
+    part = screen.Subset(feed, rows)
+    assert part.count == 5 and part.device == feed.device
+    x, targets, paid = part.batch(torch.tensor([4, 0, 2]), [1, 7])
+    y, wanted, also = feed.batch(torch.as_tensor(rows[[4, 0, 2]]), [1, 7])
+    assert torch.equal(x, y) and torch.equal(paid, also)
+    assert set(targets) == set(wanted)
+    assert all(torch.equal(targets[k], wanted[k]) for k in wanted)
+
+
+def test_the_tree_s_epochs_are_chosen_on_the_quarter_then_it_learns_on_all_rows(
+    monkeypatch, ruler_parts
+):
+    torch = pytest.importorskip("torch")
+    import tree
+
+    small(monkeypatch)
+    tiny_tree(monkeypatch)
+    feed, learn = ruler_parts["feed"], ruler_parts["learn"]
+    check = learn[0]["day"] >= screen.CHECK_FROM.toordinal()
+    before, quarter = np.flatnonzero(~check), np.flatnonzero(check)
+    assert len(quarter) == 120 and len(before) == 360
+    calls, real = [], tree.learn
+
+    def learn_(f, decay, seed, epochs, after):
+        calls.append((f, decay, seed, epochs))
+        return real(f, decay, seed, epochs, after)
+
+    monkeypatch.setattr(tree, "learn", learn_)
+    clock = {}
+    params, found = screen.learned_tree(feed, check, 3, log=quiet, clock=clock)
+    first, again = calls  # first on the rows before the quarter, then on all of them
+    assert isinstance(first[0], screen.Subset)
+    assert np.array_equal(first[0].rows.numpy(), before)
+    assert first[1:] == (screen.DECAY, screen.SEED, 3)
+    assert again[0] is feed
+    assert again[1:] == (screen.DECAY, screen.SEED, found["epochs"])
+    assert len(found["check"]) == 3
+    assert found["epochs"] == screen.kept_epoch(found["check"])
+    states = []  # the tree as it stood after each epoch on the rows before the quarter
+    real(
+        screen.Subset(feed, before),
+        screen.DECAY,
+        screen.SEED,
+        3,
+        lambda e, p: states.append({k: v.clone() for k, v in p.items()}),
+    )
+    for state, losses in zip(states, found["check"], strict=True):
+        assert losses == screen.sample_losses(feed, quarter, screen.tree_logits(state))
+    wanted = real(feed, screen.DECAY, screen.SEED, found["epochs"], lambda e, p: None)
+    assert all(torch.equal(params[k], wanted[k]) for k in wanted)
+    assert set(clock) == {"choose", "check", "refit"}
+    with pytest.raises(ValueError, match="before"):
+        screen.learned_tree(feed, np.zeros(len(check), dtype=bool), 1, log=quiet)
+
+
+def test_the_tree_learns_again_for_the_epochs_kept_not_for_all(
+    monkeypatch, ruler_parts
+):
+    torch = pytest.importorskip("torch")
+    import tree
+
+    small(monkeypatch)
+    tiny_tree(monkeypatch)
+    feed, learn = ruler_parts["feed"], ruler_parts["learn"]
+    check = learn[0]["day"] >= screen.CHECK_FROM.toordinal()
+    seen = []
+
+    def first_is_best(losses):  # the epoch kept here, whatever the quarter said
+        seen.append(len(losses))
+        return 1
+
+    monkeypatch.setattr(screen, "kept_epoch", first_is_best)
+    params, found = screen.learned_tree(feed, check, 3, log=quiet)
+    assert seen == [3] and found["epochs"] == 1 and len(found["check"]) == 3
+    wanted = tree.learn(feed, screen.DECAY, screen.SEED, 1, lambda e, p: None)
+    assert all(torch.equal(params[k], wanted[k]) for k in wanted)
+
+
 def test_screen_and_tree_agree_on_the_market_s_columns():
     pytest.importorskip("torch")
     import tree
@@ -1127,10 +1271,18 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learn_does(
     learn, judge = learning_tables(), judged_tables()
     record, learned = screen.screened(learn, judge, epochs=2, log=quiet)
     feed, _ = screen.feeds(learn, judge)
-    again = tree.learn(feed, screen.DECAY, screen.SEED, 2, lambda e, p: None)
+    kept = record["tree"]["epochs"]
+    again = tree.learn(feed, screen.DECAY, screen.SEED, kept, lambda e, p: None)
     assert all(torch.equal(learned["params"][k], again[k]) for k in again)
-    assert len(record["curve"]) == 2 and set(record["curve"][0]) == set(
-        record["ruler_loss"]
+    assert kept in (1, 2) and len(record["tree"]["check"]) == 2
+    _, judge_feed = screen.feeds(learn, judge)
+    picked = screen.sample(judge_feed.count, screen.SAMPLE)
+    assert record["judged_loss"]["tree"] == screen.sample_losses(
+        judge_feed, picked, screen.tree_logits(learned["params"])
+    )
+    ruler = screen.Ruler(learned["arrays"], torch.device("cpu"))
+    assert record["judged_loss"]["ruler"] == screen.sample_losses(
+        judge_feed, picked, screen.as_logits(ruler.forecast)
     )
     k = record["karne"]
     assert k["days"] == 4 and k["pairs"][0] == 240 and k["pairs"][63] == 0
@@ -1138,15 +1290,21 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learn_does(
     assert np.isfinite(
         k["margins"]["tree over ruler"]["z"]["mean"][:59]
     ).all()  # 2+ a day
-    assert record["rows"] == {"learning": 480, "judged": 240}
+    assert record["rows"] == {
+        "learning": 480,
+        "judged": 240,
+        "before": 360,
+        "quarter": 120,
+    }
     assert set(record["timing"]) == {
         "load",
         "moments",
         "fits",
         "choice",
         "range",
-        "tree",
-        "curve",
+        "choose",
+        "check",
+        "refit",
         "cuts",
         "karne",
     }
@@ -1184,4 +1342,11 @@ def test_the_tree_without_qqq_is_judged_beside_the_screen_s(monkeypatch):
     assert set(k["forecasters"]) == {"tree", "without QQQ", "ruler"}
     assert "market_move" not in k["forecasters"]["without QQQ"]
     assert set(k["margins"]["without QQQ over tree"]) == set(screen.SPECS)
-    assert len(record["curve"]) == 1
+    assert record["tree"]["epochs"] == 1 and len(record["tree"]["check"]) == 1
+    import tree
+
+    feed, _ = screen.feeds(learn, judge)  # it learned without QQQ's moves, bit for bit
+    blind = tree.learn(
+        screen.WithoutQQQ(feed), screen.DECAY, screen.SEED, 1, lambda e, p: 0
+    )
+    assert all(torch.equal(record["params"][k], blind[k]) for k in blind)
