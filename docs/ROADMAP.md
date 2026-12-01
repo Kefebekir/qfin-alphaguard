@@ -167,9 +167,15 @@ week alongside university.
     ridge at 350 of 389 horizons and the return at 93 (16-120 minutes), the direction nowhere,
     and nothing paid its own cost; the tree had learned 2016-2017 by heart after its first
     epoch. So the screen now chooses the tree's epochs on 2017's last quarter, never on 2018.
-    Next, Efe runs the placebo and the screen again; then the initiative, the commanders and the
-    top KUTBIT, before any rules are written. The bank of real paths and the simulator wait for
-    a forecast that pays its own costs.
+    Efe ran it again the same day: one epoch was kept and the placebo passed; the return beat
+    its ridge at 246 horizons, the size, the worst and best moments and the range at 359-383,
+    and the direction at 128, but its chances were still too sure, and the strongest 1% still
+    paid their own cost nowhere (about −0.9 bps a signal at 16-60 minutes). Next, each chosen
+    on the check quarter: temperature scaling for the chances, an average of the weights with
+    patience, and a seed ensemble; then the initiative, the commanders and the top KUTBIT,
+    before any rules are written. `research/kutbit/TECHNIQUES.md` keeps every learning
+    technique surveyed, tried or not, and why. The bank of real paths and the simulator wait
+    for a forecast that pays its own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
   subscription ended; its history to 10 November is kept as it is and continued each night
   with Alpaca's daily bars and corporate actions. Every stored return is unchanged, and on
