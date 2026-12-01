@@ -161,12 +161,15 @@ week alongside university.
     bit for bit. The tree's network (`tree.py`, step by step in `TREE_GUIDE.md`) is written:
     one eye that each horizon reads through its own identity, six specialists and the market
     expert, 338,059 numbers. On planted rows it learns each horizon's own edge, calibrated
-    chances and a range that holds 80%. The screen (`research/kutbit/screen.py`) is written:
-    the tree learns on 2016-2017, and each KUTBIT's specialists are judged on 2018 against a
-    ridge for their own horizon and target, after a placebo on random walks; about half an hour
-    a run. Next, Efe runs the smoke, the placebo and the screen; then the initiative, the
-    commanders and the top KUTBIT, before any rules are written. The bank of real paths and the
-    simulator wait for a forecast that pays its own costs.
+    chances and a range that holds 80%. The screen (`research/kutbit/screen.py`) judges each
+    KUTBIT's specialists on 2018 against a ridge for their own horizon and target, after a
+    placebo on random walks. Efe ran it on 1 December: the placebo passed; the size beat its
+    ridge at 350 of 389 horizons and the return at 93 (16-120 minutes), the direction nowhere,
+    and nothing paid its own cost; the tree had learned 2016-2017 by heart after its first
+    epoch. So the screen now chooses the tree's epochs on 2017's last quarter, never on 2018.
+    Next, Efe runs the placebo and the screen again; then the initiative, the commanders and the
+    top KUTBIT, before any rules are written. The bank of real paths and the simulator wait for
+    a forecast that pays its own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
   subscription ended; its history to 10 November is kept as it is and continued each night
   with Alpaca's daily bars and corporate actions. Every stored return is unchanged, and on

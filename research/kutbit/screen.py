@@ -1,7 +1,10 @@
 """The KUTBIT tree's screen, step 2c: every horizon KUTBIT's karne on days it never saw.
 
-The tree (`tree.py`) learns on 2016-2017. On 2018 each horizon KUTBIT's specialists are judged,
-each against a ruler of its own: at each horizon and for each target, a ridge fitted the skill
+The tree (`tree.py`) learns on 2016-2017, for as many epochs as did best on the learning years'
+last quarter: it first learns on the rows before CHECK_FROM, its loss on the quarter is taken
+after each epoch, the epoch whose KUTBIT losses (CHOSEN_BY) add up to the least is kept, and the
+tree learns again on all of 2016-2017 for that many. On 2018 each horizon KUTBIT's specialists
+are judged, each against a ruler of its own: at each horizon and for each target, a ridge fitted the skill
 test's way (`skill.fit`) on the same rows, inputs and targets, at the pairs where the KUTBIT is
 awake. A ridge's penalty is chosen for each band of horizons and each target by fitting it on
 2016 and judging it on 2017, so 2018 is looked at once, at the end. The direction's ruler is the
@@ -27,7 +30,8 @@ judged the same way against ridges on its own columns, for information only: KUT
 on QQQ.
 
 The runs, each in data/llmenv with eight threads:
-- `smoke`: a few days of the random walks through every step, timed. It shows no score.
+- `smoke`: the first days of the random walks' years and check quarter through every step,
+  timed. It shows no score.
 - `placebo`: the screen on the skill test's random walks, where nothing can be forecast. No
   direction measure (each day's correlation of the return, the direction, QQQ's move and its
   direction, the tree's margins over the ruler in them, and the strongest 1%) may reach |t|
@@ -72,31 +76,25 @@ from qfin_alphaguard.kutbit.features import CHANNELS, SCALARS, WINDOW
 DATA = Path("data")
 HERE = Path(__file__).parent
 LEARN_YEARS = (2016, 2017)  # the tree and the ruler learn on these
-FIT_YEAR, CHOOSE_YEAR = (
-    LEARN_YEARS  # a ridge's penalty: fitted on the first, chosen on the second
-)
+# a ridge's penalty: fitted on the first year, chosen on the second
+FIT_YEAR, CHOOSE_YEAR = LEARN_YEARS
+# the learning years' last quarter, on which the tree's epochs are chosen
+CHECK_FROM = date(2017, 10, 1)
 JUDGE_YEAR = 2018
-SEED, EPOCHS, DECAY = 1, 10, 0.1  # the tree's
+SEED, EPOCHS, DECAY = 1, 10, 0.1  # the tree's; EPOCHS, the most it may keep
 MOST = curve_data.MOST  # the longest horizon, 389 minutes
-BANDS = (
-    (1, 5),
-    (6, 15),
-    (16, 30),
-    (31, 60),
-    (61, 120),
-    (121, MOST),
-)  # the six commanders'
+# the six commanders' bands
+BANDS = ((1, 5), (6, 15), (16, 30), (31, 60), (61, 120), (121, MOST))
 PENALTIES = skill.PENALTIES
 INPUTS = WINDOW * len(CHANNELS) + len(SCALARS)  # 971
 STOCK = ("z", "up", "size", "worst", "best")  # the ruler's ridges on all the inputs
-MARKET = (
-    "market_move",
-    "market_up",
-    "market_size",
-    "market_worst",
-)  # on the market's columns
+# and on the market expert's columns
+MARKET = ("market_move", "market_up", "market_size", "market_worst")
 VALUES = ("z", "size", "worst", "best", "market_move", "market_size", "market_worst")
 CHANCES = ("up", "market_up")
+# the parts of tree.loss the horizon KUTBITs answer for: they choose the tree's epochs, while
+# the market expert's are for information
+CHOSEN_BY = ("up", "z", "size", "worst", "best", "low", "high")
 QQQ_COLUMNS = tuple(  # QQQ's move in each minute of the window
     minute * len(CHANNELS) + CHANNELS.index("market") for minute in range(WINDOW)
 )
@@ -108,16 +106,16 @@ STRONGEST = 0.01  # the share of a horizon's return forecasts traded
 QUANTILES = (0.1, 0.9)  # the range's two ends
 FLOOR = 0.05  # the least size the ruler's range is drawn with
 EDGE = 1e-3  # a ruler's chance is kept this far from 0 and 1 for the cross-entropy
-SAMPLE = (
-    131_072  # judged rows for the learning curve, the strongest's cut and the tenths
-)
+# judged rows for the strongest's cut, the tenths and the judged loss
+SAMPLE = 131_072
 RANGE_SAMPLE = 262_144  # learning rows for the points of the ruler's range
 SAMPLE_SEED = 29
 CHUNK = 4_096  # rows at a time
 TENTHS = 10
 PROOF = 2.0
 PLACEBO_T = skill.PLACEBO_T
-SMOKE_DAYS = 30  # each year's first sessions in the smoke, enough to fill whole chunks
+# the smoke's first sessions of each year and of the check quarter, enough for whole chunks
+SMOKE_DAYS = 30
 CODE = (
     "screen.py",
     "tree.py",
@@ -568,31 +566,77 @@ def sample_losses(feed, rows: np.ndarray, forecaster) -> dict:
     return {name: total / pairs for name, total in totals.items()} if pairs else {}
 
 
-def learned_tree(
-    feed, judge, rows: np.ndarray, epochs: int, log=print, clock: dict | None = None
-):
-    """The tree, learned on `feed` as tree.learn learns it with SEED and DECAY, and after each
-    epoch its loss on the judged rows `rows`, each part. `clock` gets the seconds of the
-    learning and of the losses."""
+class Subset:
+    """Some of a feed's rows as a feed of their own: its row i is the feed's row rows[i]."""
+
+    def __init__(self, feed, rows: np.ndarray):
+        import torch
+
+        self.feed, self.count, self.device = feed, len(rows), feed.device
+        self.rows = torch.as_tensor(rows, device=feed.device)
+
+    def batch(self, index, hs):
+        return self.feed.batch(self.rows[index], hs)
+
+
+def tree_logits(params: dict):
+    """The tree's forecasts at every horizon, its chances as logits, as tree.loss takes them."""
     import tree
 
-    curve, started, hs = [], time.time(), horizons()
-    looked = [0.0]
+    hs = horizons()
+    return lambda x: tree.forward(params, x, hs)
+
+
+def kept_epoch(losses: list[dict]) -> int:
+    """The epoch, counted from 1, whose CHOSEN_BY losses add up to the least; a tie keeps the
+    earlier."""
+    totals = [sum(found[part] for part in CHOSEN_BY) for found in losses]
+    best = 0
+    for i, total in enumerate(totals):
+        if total < totals[best]:
+            best = i
+    return best + 1
+
+
+def learned_tree(
+    feed, check: np.ndarray, epochs: int, log=print, clock: dict | None = None
+):
+    """The tree's epochs, chosen on the learning rows' last quarter, and the tree learned for
+    them; `check` marks the learning rows from CHECK_FROM on.
+
+    The tree first learns, as tree.learn learns it with SEED and DECAY, on the learning rows
+    before the quarter for `epochs` epochs, and after each its loss on the quarter is taken,
+    part by part. The epoch whose CHOSEN_BY parts add up to the least is kept, and the tree
+    learns again on all the learning rows for that many epochs. The judged year is not looked
+    at. `clock` gets the seconds of each learning and of the losses."""
+    import tree
+
+    before, quarter = np.flatnonzero(~check), np.flatnonzero(check)
+    if not len(before) or not len(quarter):
+        raise ValueError(
+            f"the learning rows must hold days before {CHECK_FROM} and after"
+        )
+    losses, started, looked = [], time.time(), [0.0]
 
     def after(epoch, params):
         began = time.time()
-        curve.append(sample_losses(judge, rows, lambda x: tree.forward(params, x, hs)))
+        losses.append(sample_losses(feed, quarter, tree_logits(params)))
         looked[0] += time.time() - began
         log(
-            f"  the tree: epoch {epoch} of {epochs} ({time.time() - started:.0f} s), "
-            f"its loss on the judged sample {sum(curve[-1].values()):.5f}"
+            f"  the tree: epoch {epoch} of {epochs} on the rows before {CHECK_FROM} "
+            f"({time.time() - started:.0f} s), its loss on the quarter "
+            f"{sum(losses[-1][part] for part in CHOSEN_BY):.5f}"
         )
 
-    params = tree.learn(feed, DECAY, SEED, epochs, after)
+    tree.learn(Subset(feed, before), DECAY, SEED, epochs, after)
+    chose = time.time() - started - looked[0]
+    kept = kept_epoch(losses)
+    log(f"  the tree: {kept} of {epochs} epochs kept; it learns again on all the rows")
+    began = time.time()
+    params = tree.learn(feed, DECAY, SEED, kept, lambda epoch, params: None)
     if clock is not None:
-        clock["tree"] = time.time() - started - looked[0]
-        clock["curve"] = looked[0]
-    return params, curve
+        clock |= {"choose": chose, "check": looked[0], "refit": time.time() - began}
+    return params, {"epochs": kept, "check": losses}
 
 
 # --- the karne ------------------------------------------------------------------------------
@@ -1032,17 +1076,18 @@ def label(band) -> str:
 
 
 def tables(data: Path, source: str, years, days: int | None = None):
-    """tree_data.load's rows of `years`, their curve and costs; with `days`, each year's first
-    sessions only. Whole days are kept, so each session's rows stay together."""
+    """tree_data.load's rows of `years`, their curve and costs; with `days`, only the first
+    sessions of each year and of the check quarter. Whole days are kept, so each session's rows
+    stay together."""
     net, curve, cost = tree_data.load(data, source, years)
     if days is None:
         return net, curve, cost
     keep = np.zeros(len(net["day"]), dtype=bool)
     for year in years:
-        inside = (net["day"] >= date(year, 1, 1).toordinal()) & (
-            net["day"] < date(year + 1, 1, 1).toordinal()
-        )
-        keep |= np.isin(net["day"], np.unique(net["day"][inside])[:days])
+        end = date(year + 1, 1, 1).toordinal()
+        for start in [date(year, 1, 1)] + [CHECK_FROM] * (CHECK_FROM.year == year):
+            inside = (net["day"] >= start.toordinal()) & (net["day"] < end)
+            keep |= np.isin(net["day"], np.unique(net["day"][inside])[:days])
     return (
         {k: v[keep] for k, v in net.items()},
         {k: v[keep] for k, v in curve.items()},
@@ -1092,11 +1137,15 @@ def screened(
         learn, years_of(learn_tables[0]["day"]), log, timing
     )
     ruler = Ruler(arrays, learn.device)
-    picked = sample(judge.count, SAMPLE)
-    params, curve = learned_tree(learn, judge, picked, epochs, log, timing)
+    check = learn_tables[0]["day"] >= CHECK_FROM.toordinal()
+    params, chosen_tree = learned_tree(learn, check, epochs, log, timing)
     began = time.time()
+    picked = sample(judge.count, SAMPLE)
     forecasters = {"tree": tree_forecaster(params), "ruler": ruler.forecast}
-    reference = sample_losses(judge, picked, as_logits(ruler.forecast))
+    judged_loss = {
+        "tree": sample_losses(judge, picked, tree_logits(params)),
+        "ruler": sample_losses(judge, picked, as_logits(ruler.forecast)),
+    }
     cut = {name: cuts(judge, picked, f) for name, f in forecasters.items()}
     timing["cuts"] = time.time() - began
     began = time.time()
@@ -1106,15 +1155,20 @@ def screened(
     peaked = gpu_peak(learn.device)
     record = {
         "settings": settings(epochs),
-        "rows": {"learning": learn.count, "judged": judge.count},
+        "rows": {
+            "learning": learn.count,
+            "judged": judge.count,
+            "before": int((~check).sum()),
+            "quarter": int(check.sum()),
+        },
         "ruler": {
             "choice": choice,
             "rows": {k: v.tolist() for k, v in rows.items()},
             "low": arrays["low"].tolist(),
             "high": arrays["high"].tolist(),
         },
-        "curve": curve,
-        "ruler_loss": reference,
+        "tree": chosen_tree,
+        "judged_loss": judged_loss,
         "cuts": {
             name: {"strongest": c["strongest"].tolist()} for name, c in cut.items()
         },
@@ -1148,6 +1202,8 @@ def settings(epochs: int) -> dict:
         "judge": JUDGE_YEAR,
         "seed": SEED,
         "epochs": epochs,
+        "check_from": CHECK_FROM.isoformat(),
+        "chosen_by": list(CHOSEN_BY),
         "decay": DECAY,
         "bands": [list(b) for b in BANDS],
         "penalties": list(PENALTIES),
@@ -1162,10 +1218,9 @@ def blind_screened(learn_tables, judge_tables, kept: dict, log=print) -> dict:
     started = time.time()
     learn, judge = feeds(learn_tables, judge_tables)
     ruler = Ruler(kept["arrays"], learn.device)
+    check = learn_tables[0]["day"] >= CHECK_FROM.toordinal()
+    params, chosen_tree = learned_tree(WithoutQQQ(learn), check, EPOCHS, log)
     picked = sample(judge.count, SAMPLE)
-    params, curve = learned_tree(
-        WithoutQQQ(learn), WithoutQQQ(judge), picked, EPOCHS, log
-    )
     forecasters = {
         "tree": tree_forecaster(kept["params"]),
         "without QQQ": tree_forecaster(params, blind=True),
@@ -1176,7 +1231,7 @@ def blind_screened(learn_tables, judge_tables, kept: dict, log=print) -> dict:
     sums, tenths, _ = judged(judge, judge_tables[0]["day"], forecasters, cut, base, log)
     return {
         "settings": settings(EPOCHS),
-        "curve": curve,
+        "tree": chosen_tree,
         "karne": karne_of(
             sums,
             tenths,
@@ -1280,52 +1335,63 @@ def write(folder: Path, name: str, record: dict) -> Path:
     return path
 
 
-def estimated(t: dict, rows: dict, full: dict, epochs: int) -> float:
-    """A full screen's seconds, from a smaller run's: each step by what it reads. The fits are
-    the same whatever the rows; the range and the samples read a set number of rows; the rest
-    go with the rows, and the tree's learning and losses with the epochs too."""
-    learning = full["learning"] / rows["learning"]
-    judged = full["judged"] / rows["judged"]
-    sampled = SAMPLE / min(SAMPLE, rows["judged"])
-    ranged = min(RANGE_SAMPLE, full["learning"]) / min(RANGE_SAMPLE, rows["learning"])
-    each = EPOCHS / epochs
-    return (
-        t["load"]
-        * (full["learning"] + full["judged"])
-        / (rows["learning"] + rows["judged"])
-        + (t["moments"] + t["choice"]) * learning
-        + t["fits"]
-        + t["range"] * ranged
-        + t["tree"] * learning * each
-        + t["curve"] * sampled * each
-        + t["cuts"] * sampled
-        + t["karne"] * judged
-    )
+def work_of(rows: dict, epochs: int, kept: int) -> dict:
+    """What each step reads: some rows, or rows for some epochs, or a set number of rows; the
+    fits are the same whatever the rows."""
+    return {
+        "load": rows["learning"] + rows["judged"],
+        "moments": rows["learning"],
+        "fits": 1,
+        "choice": rows["learning"],
+        "range": min(RANGE_SAMPLE, rows["learning"]),
+        "choose": rows["before"] * epochs,
+        "check": rows["quarter"] * epochs,
+        "refit": rows["learning"] * kept,
+        "cuts": min(SAMPLE, rows["judged"]),
+        "karne": rows["judged"],
+    }
+
+
+def estimated(t: dict, smaller: dict, full: dict) -> float:
+    """A full screen's seconds, from a smaller run's: each step's, by how much more it reads."""
+    return sum(t[step] * full[step] / smaller[step] for step in t)
 
 
 def smoke(data: Path, log=print) -> dict:
-    """Every step on the random walks' first SMOKE_DAYS sessions of each year, one epoch, timed;
-    and how long a full screen would take, from the rows each step reads."""
+    """Every step on the random walks' first SMOKE_DAYS sessions of each year and of the check
+    quarter, one epoch, timed; and how long a full screen would take, from what each step
+    reads, if one epoch is kept and if all EPOCHS are."""
     began = time.time()
     learn_tables = tables(data, "random", LEARN_YEARS, SMOKE_DAYS)
     judge_tables = tables(data, "random", (JUDGE_YEAR,), SMOKE_DAYS)
     read = time.time() - began  # the whole years are read, as in a full screen
     record, _ = screened(learn_tables, judge_tables, epochs=1, log=log)
-    every = net_data.manifest(data, "random")
+    day = np.concatenate(
+        [
+            np.load(net_data.folder(data, "random") / f"{year}.npz")["day"]
+            for year in LEARN_YEARS
+        ]
+    )
+    quarter = int((day >= CHECK_FROM.toordinal()).sum())
     full = {
-        "learning": sum(every[str(y)]["rows"] for y in LEARN_YEARS),
-        "judged": every[str(JUDGE_YEAR)]["rows"],
+        "learning": len(day),
+        "judged": net_data.manifest(data, "random")[str(JUDGE_YEAR)]["rows"],
+        "before": len(day) - quarter,
+        "quarter": quarter,
     }
     t, rows = record["timing"], record["rows"]
-    estimate = read + estimated(t, rows, full, 1)
+    smaller = work_of(rows, 1, record["tree"]["epochs"])
+    fewest = read + estimated(t, smaller, work_of(full, EPOCHS, 1))
+    most = read + estimated(t, smaller, work_of(full, EPOCHS, EPOCHS))
     finite = all(
         all(math.isfinite(x) for x in record["ruler"][side]) for side in ("low", "high")
     )
     log(
-        f"smoke: {rows['learning']:,} learning and {rows['judged']:,} judged rows; "
-        f"read {read:.0f} s, "
+        f"smoke: {rows['learning']:,} learning rows ({rows['quarter']:,} in the check "
+        f"quarter) and {rows['judged']:,} judged; read {read:.0f} s, "
         + ", ".join(f"{k} {v:.1f} s" for k, v in t.items())
-        + f"; a full screen about {estimate / 60:.0f} min; the ruler's range "
+        + f"; a full screen about {fewest / 60:.0f} min if one epoch is kept, "
+        f"{most / 60:.0f} if all {EPOCHS} are; the ruler's range "
         + ("finite" if finite else "NOT finite")
         + (
             ""
@@ -1333,7 +1399,7 @@ def smoke(data: Path, log=print) -> dict:
             else f"; GPU peak {record['gpu_peak_gb']:.1f} GB"
         )
     )
-    return record | {"estimate_s": estimate}
+    return record | {"estimate_s": [fewest, most]}
 
 
 # --- the page -------------------------------------------------------------------------------
@@ -1471,13 +1537,17 @@ def strip_svg(margins: dict, specs, title: str) -> str:
     return "".join(parts) + key
 
 
-def curve_svg(curve: list[dict], reference: dict) -> str:
-    """The tree's loss on the judged sample after each epoch, one line, and the ruler's as a
-    level beside it."""
-    if not curve:
+def curve_svg(
+    totals: list[float],
+    level: float | None = None,
+    kept: int | None = None,
+    what: str = "the tree's loss",
+) -> str:
+    """A loss after each epoch, one line; a level beside it, if given; the epoch kept, if
+    given, marked."""
+    if not totals:
         return ""
-    totals = [sum(epoch.values()) for epoch in curve]
-    level = sum(reference.values()) if reference else math.nan
+    level = math.nan if level is None else level
     values = totals + ([level] if math.isfinite(level) else [])
     low, high = min(values), max(values)
     pad = (high - low) * 0.1 or 1e-6
@@ -1494,7 +1564,7 @@ def curve_svg(curve: list[dict], reference: dict) -> str:
     parts = [
         (
             f'<svg viewBox="0 0 {width:.0f} {height:.0f}" width="100%" role=img '
-            'aria-label="the tree\'s loss on the judged sample by epoch">'
+            f'aria-label="{html.escape(what)} by epoch">'
         ),
         (
             f'<line x1="{left}" x2="{width - 10}" y1="{height - bottom}" '
@@ -1516,9 +1586,14 @@ def curve_svg(curve: list[dict], reference: dict) -> str:
         "stroke-linejoin=round stroke-linecap=round />"
     )
     for i, v in enumerate(totals):
-        tip = f"epoch {i + 1}|the tree's loss {v:.5f}" + (
+        tip = f"epoch {i + 1}|{what} {v:.5f}" + (
             f"|the ruler's {level:.5f}" if math.isfinite(level) else ""
         )
+        if kept == i + 1:
+            tip += "|kept"
+            parts.append(
+                f'<text x="{x(i):.1f}" y="{y(v) - 10:.1f}" text-anchor=middle>kept</text>'
+            )
         parts.append(
             f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r=4 fill="var(--line)" '
             f'stroke="var(--surface)" stroke-width=2 tabindex=0 data-tip="{html.escape(tip)}"/>'
@@ -1526,6 +1601,27 @@ def curve_svg(curve: list[dict], reference: dict) -> str:
         )
     parts.append("</svg>")
     return "".join(parts)
+
+
+PARTS = NAMES | {"low": "range, its 10%", "high": "range, its 90%"}
+
+
+def judged_loss_table(found: dict) -> str:
+    """Each part of tree.loss on the judged sample: the tree kept's, the ruler's, and how far
+    apart, as a share of the ruler's."""
+    head = ["part of the loss", "the tree", "the ruler", "the tree against the ruler"]
+    rows = []
+    for part, mine in found["tree"].items():
+        theirs = found["ruler"].get(part, math.nan)
+        rows.append(
+            [
+                PARTS.get(part, part),
+                f"{mine:.5f}",
+                f"{theirs:.5f}",
+                f"{100 * (mine / theirs - 1):+.2f}%".replace("-", "−"),
+            ]
+        )
+    return costs.table_html(head, rows)
 
 
 def karne_table(margins: dict, specs) -> str:
@@ -1694,13 +1790,43 @@ def screen_section(record: dict, title: str) -> list[str]:
     k = record["karne"]
     margins = k["margins"]["tree over ruler"]
     days = k["days"]
+    settings_ = record["settings"]
+    if "tree" in record:  # its epochs chosen on the learning years' last quarter
+        kept = record["tree"]["epochs"]
+        epochs = (
+            f"at most {settings_['epochs']} epochs, {kept} kept on the learning years' "
+            f"last quarter, from {settings_['check_from']}"
+        )
+        totals = [sum(e[p] for p in CHOSEN_BY) for e in record["tree"]["check"]]
+        learning = [
+            f"<h3>The tree's epochs, chosen on the learning years' last quarter: {kept} kept</h3>",
+            (
+                "<p class=note>The horizon KUTBITs' loss on the quarter after each epoch of "
+                "learning on the rows before it. The tree then learned again on all the "
+                "learning rows for the epochs kept; the judged days were not looked at.</p>"
+            ),
+            curve_svg(totals, None, kept, "the KUTBITs' loss on the quarter"),
+            "<h3>The judged days' loss, part by part: the tree kept against the ruler</h3>",
+            judged_loss_table(record["judged_loss"]),
+        ]
+    else:  # a record from before the check quarter, its curve on the judged days
+        epochs = f"{settings_['epochs']} epochs"
+        learning = [
+            "<h3>The tree's learning: its loss on a sample of the judged days</h3>",
+            curve_svg(
+                [sum(e.values()) for e in record["curve"]],
+                sum(record["ruler_loss"].values())
+                if record.get("ruler_loss")
+                else None,
+            ),
+        ]
     out = [
         f"<h2>{html.escape(title)}</h2>",
         (
             f"<p class=note>Learned on {record['settings']['learn'][0]}-"
             f"{record['settings']['learn'][-1]}, judged on {record['settings']['judge']}: "
-            f"{record['rows']['judged']:,} rows on {days} days. Seed {record['settings']['seed']}, "
-            f"{record['settings']['epochs']} epochs, decay {record['settings']['decay']:g}. "
+            f"{record['rows']['judged']:,} rows on {days} days. Seed {settings_['seed']}, "
+            f"{epochs}, decay {settings_['decay']:g}. "
             "A t is in brackets; a specialist is ahead of its ruler where its margin, day by "
             f"day, reaches a t of {PROOF:g}.</p>"
         ),
@@ -1719,8 +1845,7 @@ def screen_section(record: dict, title: str) -> list[str]:
         "<h3>The market expert against its rulers (information only)</h3>",
         strip_svg(margins, MARKET_SPECS, "the market expert against its rulers"),
         karne_table(margins, MARKET_SPECS),
-        "<h3>The tree's learning: its loss on a sample of the judged days</h3>",
-        curve_svg(record["curve"], record.get("ruler_loss", {})),
+        *learning,
         "<h3>The ruler's penalties, chosen on the second learning year</h3>",
         choice_table(record["ruler"]["choice"]),
     ]
@@ -1734,6 +1859,11 @@ def blind_section(record: dict, title: str) -> list[str]:
         (
             "<p class=note>The same tree learned again, its eye without QQQ's moves, against "
             "the screen's tree on the same days: blue where the tree without QQQ is ahead.</p>"
+        ),
+        (
+            f"<p class=note>Its epochs chosen the same way: {record['tree']['epochs']} kept.</p>"
+            if "tree" in record
+            else ""
         ),
         strip_svg(margins, SPECS, "the tree without QQQ against the tree"),
         karne_table(margins, SPECS),

@@ -349,9 +349,12 @@ PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
 
 ## The screen
 
-`screen.py` is the tree's screen, step 2c. The tree learns on 2016-2017, with one seed, 10 epochs
-and a decay of 0.1, and every horizon KUTBIT is judged on 2018, days it never saw, against a
-ruler of its own: at each horizon and for each target, a ridge fitted the skill test's way on
+`screen.py` is the tree's screen, step 2c. The tree learns on 2016-2017 with one seed and a decay
+of 0.1, for as many epochs, at most 10, as did best on the learning years' last quarter. It first
+learns on the rows before 1 October 2017; after each epoch its loss on the quarter from then on
+is taken, and the epoch whose horizon KUTBITs' losses add up to the least is kept (the market
+expert's do not choose). Then it learns again on all of 2016-2017 for that many epochs. Every
+horizon KUTBIT is judged on 2018, days it never saw, against a ruler of its own: at each horizon and for each target, a ridge fitted the skill test's way on
 the same rows and inputs, at the pairs where the KUTBIT is awake. One pass over the learning
 rows, taken in order of the minutes they have left, gives every horizon its own rows' moments.
 A ridge's penalty is chosen for each band and target by fitting on 2016 and judging on 2017, so
@@ -383,9 +386,10 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.py without-qqq
 ```
 
-- `smoke`: the first 30 random-walk days of each year through every step, timed; it shows no
-  score. On the laptop it takes about two minutes and puts a full screen at about 31 minutes: the
-  tree's ten epochs take 23 of them, the ruler about 4.5 and the karne 2.5.
+- `smoke`: the first 30 random-walk days of each year and of the check quarter through every
+  step, timed; it shows no score. On the laptop it takes about three minutes and puts a full
+  screen at about 34 minutes if one epoch is kept and 54 if all ten are: the ten epochs on the
+  rows before the quarter take about 20, the ruler 4.5 and the karne 2.5.
 - `placebo`: the screen on random walks. No direction measure (each day's correlation of the
   return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
   them, and the strongest 1%) may reach |t| 3 in any band. Losses are shown, not gated: a
@@ -399,12 +403,22 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 
 The records and the page, `screen.html`, are in `data/kutbit/screen/`. On made-up sessions the
 tests check every horizon's moments, fits, penalty, range points, sums and measures against
-numpy and the skill test's own functions, and that the tree it learns is `tree.learn`'s bit for
-bit; 48 planted bugs are each caught. The tests that need PyTorch run in `data/llmenv`:
+numpy and the skill test's own functions; that the epochs are chosen on the quarter's own rows,
+each epoch's loss from the tree as it then stood; and that the tree it keeps is `tree.learn`'s
+bit for bit. 67 planted bugs are each caught. The tests that need PyTorch run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py
 ```
+
+The first screen, on 1 December 2026, kept all ten epochs and had no check quarter. The placebo
+passed. Against their rulers on 2018, the size was ahead at 350 of the 389 horizons, the range
+at 1-30 minutes, and the return at 93 horizons, 89 of them between 16 and 120 minutes, and
+behind at 1 and 2 minutes. The direction was ahead nowhere, and its chances were too sure of
+themselves: its Brier score was worse than the rate of up's in every band. The strongest 1% paid
+their own cost nowhere. Every part's loss on the judged days was lowest after the first epoch:
+from the second, the tree learned 2016-2017 by heart. Hence the check quarter, which chooses the
+epochs without looking at 2018.
 
 ## The hedge study
 
