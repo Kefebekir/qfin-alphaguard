@@ -43,6 +43,7 @@ HORIZONS_A_BATCH = 64  # the horizons each batch learns, drawn afresh, none twic
 RATE = 0.001  # how far each step of Adam goes
 BETAS = (0.9, 0.999)  # how long Adam remembers a gradient, and its square
 EPSILON = 1e-8  # keeps Adam from dividing by nothing
+AVERAGE = 0.999  # how much of the weights' running average each step keeps: about its last 1,000
 QUANTILES = (0.1, 0.9)  # the range's two ends
 
 # the widths of a horizon KUTBIT's layers
@@ -316,6 +317,32 @@ def step(params: dict, memory: dict, decay: float) -> None:
             p.grad = None
 
 
+def averaging(params: dict) -> dict:
+    """The weights' running average, kept as Adam keeps a gradient's: its step count and, for
+    each parameter, a running sum that starts at zero."""
+    return {
+        "step": 0,
+        "sum": {name: torch.zeros_like(p) for name, p in params.items()},
+    }
+
+
+def averaged_step(params: dict, average: dict) -> None:
+    """After a step of Adam, each parameter's running sum takes in its new value:
+    sum = AVERAGE·sum + (1 − AVERAGE)·p."""
+    average["step"] += 1
+    with torch.no_grad():
+        for name, p in params.items():
+            average["sum"][name].mul_(AVERAGE).add_(p, alpha=1 - AVERAGE)
+
+
+def mean_of(average: dict) -> dict:
+    """The average of the weights so far: the running sum corrected for starting at zero, as
+    Adam corrects m. The weights of t steps ago count AVERAGE^t as much as the last, and all
+    the steps' weights add up to one."""
+    t = average["step"]
+    return {name: s / (1 - AVERAGE**t) for name, s in average["sum"].items()}
+
+
 # --- step 7: learning -----------------------------------------------------------------------
 
 
@@ -330,15 +357,18 @@ def drawn_horizons(generator, device) -> list[int]:
     return (drawn + 1).sort().values.tolist()
 
 
-def learn(feed, decay: float, seed: int, epochs: int, after_epoch) -> dict:
-    """Learns the tree on `feed` (tree_data.TreeRows) for `epochs` epochs, everything random
+def learning(feed, decay: float, seed: int):
+    """The tree learning on `feed` (tree_data.TreeRows), one epoch at a time, everything random
     drawn from `seed`: first the weights, then each epoch's order of the rows, in batches of
-    BATCH, and each batch's horizons. After each epoch, counted from 1, it calls
-    after_epoch(epoch, params)."""
+    BATCH, and each batch's horizons. It yields the weights as they start, with no average yet;
+    then, after each epoch, the weights as they stand and their average over every step so far
+    (mean_of). It learns the next epoch only when asked for it, so the caller decides when to
+    stop. The weights it yields are the ones it goes on learning: a caller keeps a copy."""
     generator = torch.Generator(device=feed.device).manual_seed(seed)
     params = init(generator, feed.device)
-    memory = adam(params)
-    for epoch in range(1, epochs + 1):
+    memory, average = adam(params), averaging(params)
+    yield params, None
+    while True:
         order = torch.randperm(feed.count, generator=generator, device=feed.device)
         for start in range(0, feed.count, BATCH):
             horizons = drawn_horizons(generator, feed.device)
@@ -346,6 +376,18 @@ def learn(feed, decay: float, seed: int, epochs: int, after_epoch) -> dict:
             total, _ = loss(forward(params, x, horizons), targets)
             total.backward()
             step(params, memory, decay)
+            averaged_step(params, average)
+        yield params, mean_of(average)
+
+
+def learn(feed, decay: float, seed: int, epochs: int, after_epoch) -> dict:
+    """The tree learned on `feed` for `epochs` epochs, as `learning` learns it, its weights as
+    they stand at the end. After each epoch, counted from 1, it calls after_epoch(epoch,
+    params)."""
+    steps = learning(feed, decay, seed)
+    params, _ = next(steps)
+    for epoch in range(1, epochs + 1):
+        params, _ = next(steps)
         after_epoch(epoch, params)
     return params
 

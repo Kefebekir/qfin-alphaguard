@@ -45,6 +45,7 @@ In the project's environment and in CI these tests are skipped, since PyTorch is
 | `BATCH` | 4,096 | rows in each step of learning |
 | `HORIZONS_A_BATCH` | 64 | horizons each batch learns, none twice |
 | `RATE`, `BETAS`, `EPSILON` | 0.001; 0.9, 0.999; 1e-8 | Adam's, as in the network of variant 2 |
+| `AVERAGE` | 0.999 | how much of the weights' running average each step keeps: about its last 1,000 steps |
 | `QUANTILES` | 0.1, 0.9 | the range's two ends |
 | `EYE`, `STATE`, `IDENTITY`, `LINE`, `SPECIAL` | 256, 64, 32, 32, 32 | a horizon KUTBIT's widths |
 | `MARKET_EYE` … `MARKET_SPECIAL` | 64, 32, 16, 16, 16 | the market expert's |
@@ -179,11 +180,32 @@ number's gradient and its square, corrected for starting at zero; a step of RATE
 1e-8); and decoupled weight decay. Decay pulls every weight in and never a bias. Here the
 weights are exactly the matrices and the biases exactly the vectors, and a test checks it.
 
-Tests: `-k step6`. Two steps by hand, the first step's size, and decay without a gradient.
+### The average of the weights (`averaging`, `averaged_step`, `mean_of`)
 
-## Step 7: learning (`drawn_horizons`, `learn`)
+After each step of Adam, each weight's running sum takes in its new value:
+sum = 0.999 · sum + 0.001 · w. The sum starts at zero, so it is corrected as Adam's m is: after
+t steps the average is sum / (1 − 0.999^t).
+
+- **How the steps are weighed.** The weights of k steps ago count 0.999^k as much as the last,
+  and all the steps' weights add up to one.
+- **Mostly the last 1,000 steps.** That is about a third of an epoch on 2016-2017.
+- **Less noise.** One step's noise moves the weights but barely moves their average.
+- **It never feeds back.** Adam goes on from the weights as they stand, not from the average.
+
+Why: an average of the weights along the way keeps what was learned with less of each step's
+noise. On noisy targets it is reported to generalise better and to be better calibrated
+(Morales-Brotons et al. 2024, arXiv:2411.18704; SWA, Izmailov et al. 2018, arXiv:1803.05407).
+The screen measures both on the check quarter and keeps the better.
+
+Tests: `-k step6`.
+- Adam: two steps by hand, the first step's size, and decay without a gradient.
+- The average: three steps by hand, with 0.5 in place of 0.999; and after one step, the
+  weights themselves.
+
+## Step 7: learning (`drawn_horizons`, `learning`, `learn`)
 
 ```
+learning(feed, decay, seed)  # yields (weights, None), then (weights, average) each epoch
 learn(feed, decay, seed, epochs, after_epoch)
 ```
 
@@ -192,7 +214,11 @@ learn(feed, decay, seed, epochs, after_epoch)
 2. Each epoch, every row comes once, in a new random order, in batches of 4,096. Each batch
    draws its own 64 horizons, gets its inputs and targets from the feed
    (`tree_data.TreeRows.batch`), and takes one step of Adam on the sum of the losses.
-3. After each epoch it calls `after_epoch(epoch, params)`.
+3. `learning` yields the weights as they start, then, after each epoch, the weights as they
+   stand and their average (step 6). It learns the next epoch only when asked for it, so the
+   screen can stop once the check quarter stops getting better.
+4. `learn` asks `learning` for `epochs` epochs and calls `after_epoch(epoch, params)` after
+   each, as it always did, bit for bit.
 
 **Horizons are drawn evenly in log h**, each with a chance in proportion to 1/h, none twice.
 Out of 64 horizons a batch, the six commanders' bands get:
@@ -216,9 +242,14 @@ specialists shape that eye. The bend is also the planted edge's own: with an edg
 a market's, 0.05 at one minute against noise of 0.6, the size followed E|z| at 0.96-0.97 on
 average whichever way the horizons were drawn.
 
-Tests: `-k step7`. Every row comes once an epoch and each batch gets new horizons, drawn in
-proportion to 1/h; a seed gives the same tree twice; weight decay pulls the weights in; and the
-tree learns from `TreeRows`' own batches. Then a small tree learns planted rows: 16,384 rows, 10
+Tests: `-k step7`.
+- Every row comes once an epoch, and each batch gets new horizons, drawn in proportion to 1/h.
+- A seed gives the same tree twice.
+- Weight decay pulls the weights in.
+- The tree learns from `TreeRows`' own batches.
+- `learning` yields `learn`'s weights bit for bit, and their average is every step's weights,
+  weighed as step 6 says.
+- `learning` reads no batch before it is asked for an epoch. Then a small tree learns planted rows: 16,384 rows, 10
 epochs, about 5 seconds on the CPU. At horizon h a stock's `z` is slope(h) times its first input
 plus noise, and the slope turns from +0.8 at one minute to −0.8 at 389. The noise is wilder on
 some rows, as markets are: its spread grows with the fourth input. The worst and best moments
