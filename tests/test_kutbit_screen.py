@@ -129,7 +129,7 @@ def test_the_settings():
     assert screen.BANDS == ((1, 5), (6, 15), (16, 30), (31, 60), (61, 120), (121, 389))
     screen.checked_bands()
     assert screen.PENALTIES == skill.PENALTIES
-    assert (screen.SEED, screen.EPOCHS, screen.DECAY) == (1, 10, 0.1)
+    assert (screen.SEEDS, screen.EPOCHS, screen.DECAY) == ((1, 2, 3, 4, 5), 10, 0.1)
     assert screen.PATIENCE == 2 and screen.WAYS == ("last", "average")
     assert screen.CHECK_FROM == date(2017, 10, 1)
     assert screen.CHOSEN_BY == ("up", "z", "size", "worst", "best", "low", "high")
@@ -792,10 +792,24 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
 ):
     small(monkeypatch)
     p = renamed(
-        made_up_pairs(7), {"tree": "close", "ruler": "noise", "without QQQ": "close"}
+        made_up_pairs(7),
+        {
+            "tree": "close",
+            "ruler": "noise",
+            "without QQQ": "close",
+            "one tree": "noise",
+        },
     )
     screen_record = record_of(
-        p, ["tree", "ruler"], [("tree", "ruler"), ("tree", "base"), ("ruler", "base")]
+        p,
+        ["tree", "one tree", "ruler"],
+        [
+            ("tree", "ruler"),
+            ("tree", "base"),
+            ("ruler", "base"),
+            ("tree", "one tree"),
+            ("one tree", "ruler"),
+        ],
     )
     placebo = screen_record | {"verdict": screen.verdict(screen_record["karne"])}
     assert not placebo["verdict"]["passed"]  # the close forecaster sees what came
@@ -837,7 +851,13 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     assert "Without QQQ, 2026-12-01 11:00 UTC" in page
     assert "The placebo failed" in page
     assert "screen-2026-12-01-0900" in page and "screen-2026-12-01-1000" in page
-    assert page.count("<svg class=strip") == 3 and "KUTBIT-64, return (Getiri)" in page
+    # the screen's two strips, what its seeds add, and the tree without QQQ
+    assert page.count("<svg class=strip") == 4 and "KUTBIT-64, return (Getiri)" in page
+    assert "An ensemble of 5 seeds (1, 2, 3, 4, 5)" in page
+    assert "What the seeds add: the ensemble against one tree" in page
+    assert (
+        "<th>one tree</th>" not in page and ">one tree<" in page
+    )  # a row of each table
     assert "return (Getiri)" in page and "direction (Yön)" in page
     json.loads(
         (tmp_path / "screen-2026-12-01-1000.json").read_text()
@@ -859,7 +879,8 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     }
     path = screen.write(only, "screen-2026-12-01-1300", unscaled)
     found = path.read_text()
-    assert "2 kept, the weights as they stand" in found and "scales" not in found
+    assert "2 kept, the weights as they stand" in found
+    assert "The chances' scales" not in found  # a record from before the scales
     assert (
         "epoch 2, as they stand|the KUTBITs&#x27; loss on the quarter 2.04400|kept"
         in found
@@ -1366,13 +1387,28 @@ def stood(feed, epochs: int, seed: int | None = None) -> list[dict]:
     as they stood and of their average."""
     import tree
 
-    steps = tree.learning(feed, screen.DECAY, screen.SEED if seed is None else seed)
+    steps = tree.learning(feed, screen.DECAY, screen.SEEDS[0] if seed is None else seed)
     next(steps)
     found = []
     for _ in range(epochs):
         params, average = next(steps)
         found.append({"last": screen.copied(params), "average": screen.copied(average)})
     return found
+
+
+def ensemble_stood(feed, epochs: int) -> list[dict]:
+    """The ensemble after each epoch: for each way, its members' weights in the order of
+    SEEDS, each as tree.learning learns it with its own seed."""
+    each = [stood(feed, epochs, seed) for seed in screen.SEEDS]
+    return [
+        {way: [member[e][way] for member in each] for way in screen.WAYS}
+        for e in range(epochs)
+    ]
+
+
+def two_seeds(monkeypatch) -> None:
+    """An ensemble of two members, seeds 1 and 2, so that the tests run in seconds."""
+    monkeypatch.setattr(screen, "SEEDS", (1, 2))
 
 
 def stopped_right(losses: list[dict], epochs: int) -> bool:
@@ -1391,7 +1427,7 @@ def stopped_right(losses: list[dict], epochs: int) -> bool:
     return len(totals) == epochs
 
 
-def test_the_tree_s_epochs_and_way_are_chosen_on_the_quarter_then_it_learns_on_all_rows(
+def test_the_ensemble_s_epochs_and_way_are_chosen_on_the_quarter_then_it_learns_on_all_rows(
     monkeypatch, ruler_parts
 ):
     torch = pytest.importorskip("torch")
@@ -1399,6 +1435,7 @@ def test_the_tree_s_epochs_and_way_are_chosen_on_the_quarter_then_it_learns_on_a
 
     small(monkeypatch)
     tiny_tree(monkeypatch)
+    two_seeds(monkeypatch)
     feed, learn = ruler_parts["feed"], ruler_parts["learn"]
     check = learn[0]["day"] >= screen.CHECK_FROM.toordinal()
     before, quarter = np.flatnonzero(~check), np.flatnonzero(check)
@@ -1412,50 +1449,58 @@ def test_the_tree_s_epochs_and_way_are_chosen_on_the_quarter_then_it_learns_on_a
     monkeypatch.setattr(tree, "learning", learning)
     clock = {}
     base = rates(9)
-    params, found = screen.learned_tree(feed, check, 3, base, log=quiet, clock=clock)
-    first, again = calls  # first on the rows before the quarter, then on all of them
-    assert isinstance(first[0], screen.Subset)
-    assert np.array_equal(first[0].rows.numpy(), before)
-    assert first[1:] == (screen.DECAY, screen.SEED)
-    assert again == (feed, screen.DECAY, screen.SEED)
+    members, found = screen.learned_tree(feed, check, 3, base, log=quiet, clock=clock)
+    # each seed first on the rows before the quarter, then each on all of them
+    assert [c[1:] for c in calls] == [(screen.DECAY, 1), (screen.DECAY, 2)] * 2
+    for f, _, _ in calls[:2]:
+        assert isinstance(f, screen.Subset)
+        assert np.array_equal(f.rows.numpy(), before)
+    assert all(f is feed for f, _, _ in calls[2:])
+    assert found["seeds"] == [1, 2]
     assert found["run"] == len(found["check"]) and stopped_right(found["check"], 3)
     assert (found["epochs"], found["way"]) == screen.kept_choice(found["check"])
     assert found["average"] == tree.AVERAGE
     monkeypatch.setattr(tree, "learning", real)
-    states = stood(screen.Subset(feed, before), found["run"])
+    states = ensemble_stood(screen.Subset(feed, before), found["run"])
     for state, losses in zip(states, found["check"], strict=True):
-        for (
-            way
-        ) in screen.WAYS:  # the quarter's loss of each way, as the tree then stood
+        for way in screen.WAYS:  # the ensemble's loss on the quarter, as it then stood
             assert losses[way] == screen.sample_losses(
                 feed, quarter, screen.tree_logits(state[way])
             )
-    # the scales, chosen on the quarter by the tree of the epoch and way kept
-    chooser = screen.tree_logits(states[found["epochs"] - 1][found["way"]])
-    wanted_scales = screen.chosen_scales(
-        *screen.scale_losses(feed, quarter, chooser, base)
+    # the scales, chosen on the quarter by the ensemble of the epoch and way kept, and one
+    # tree's by its first member alone
+    chooser = states[found["epochs"] - 1][found["way"]]
+    assert found["scales"] == screen.chosen_scales(
+        *screen.scale_losses(feed, quarter, screen.tree_logits(chooser), base)
     )
-    assert found["scales"] == wanted_scales
+    assert found["one"] == screen.chosen_scales(
+        *screen.scale_losses(feed, quarter, screen.tree_logits(chooser[:1]), base)
+    )
+    assert found["one"] != found["scales"]
     assert set(found["scales"]) == set(screen.CHANCES)
-    wanted = stood(feed, found["epochs"])[-1][found["way"]]
-    assert all(torch.equal(params[k], wanted[k]) for k in wanted)
+    wanted = ensemble_stood(feed, found["epochs"])[-1][found["way"]]
+    assert len(members) == 2
+    for member, mine in zip(members, wanted, strict=True):
+        assert all(torch.equal(member[k], mine[k]) for k in mine)
+    assert not torch.equal(members[0]["kutbit.eye"], members[1]["kutbit.eye"])
     assert set(clock) == {"choose", "check", "scales", "refit"}
     with pytest.raises(ValueError, match="before"):
         screen.learned_tree(feed, np.zeros(len(check), dtype=bool), 1, base, log=quiet)
 
 
-def test_the_tree_learns_again_for_the_epoch_and_way_kept(monkeypatch, ruler_parts):
+def test_the_ensemble_learns_again_for_the_epoch_and_way_kept(monkeypatch, ruler_parts):
     torch = pytest.importorskip("torch")
     small(monkeypatch)
     tiny_tree(monkeypatch)
+    two_seeds(monkeypatch)
     feed, learn = ruler_parts["feed"], ruler_parts["learn"]
     check = learn[0]["day"] >= screen.CHECK_FROM.toordinal()
     quarter = np.flatnonzero(check)
     seen = []
 
     base = rates(9)
-    every = stood(feed, 2)
-    states = stood(screen.Subset(feed, np.flatnonzero(~check)), 2)
+    every = ensemble_stood(feed, 2)
+    states = ensemble_stood(screen.Subset(feed, np.flatnonzero(~check)), 2)
 
     def scales_by(state):
         return screen.chosen_scales(
@@ -1469,13 +1514,55 @@ def test_the_tree_learns_again_for_the_epoch_and_way_kept(monkeypatch, ruler_par
             return 1, way
 
         monkeypatch.setattr(screen, "kept_choice", first)
-        params, found = screen.learned_tree(feed, check, 2, base, log=quiet)
+        members, found = screen.learned_tree(feed, check, 2, base, log=quiet)
         assert seen[-1] == 2 and (found["epochs"], found["way"]) == (1, way)
-        assert all(torch.equal(params[k], v) for k, v in every[0][way].items())
-        assert not torch.equal(params["kutbit.eye"], every[0][other]["kutbit.eye"])
-        # the scales of the tree as it stood after the first epoch, not after the second
+        for member, mine, theirs in zip(
+            members, every[0][way], every[0][other], strict=True
+        ):
+            assert all(torch.equal(member[k], v) for k, v in mine.items())
+            assert not torch.equal(member["kutbit.eye"], theirs["kutbit.eye"])
+        # the scales of the ensemble as it stood after the first epoch, not after the second
         assert found["scales"] == scales_by(states[0][way])
         assert found["scales"] != scales_by(states[1][way])
+        assert found["one"] == scales_by(states[0][way][:1])
+
+
+def test_an_ensemble_forecasts_its_members_mean(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import tree
+
+    small(monkeypatch)
+    g = torch.Generator().manual_seed(6)
+    members = [  # shaken, so that each forecasts something of its own
+        {
+            k: v + 0.3 * torch.randn(v.shape, generator=g, dtype=v.dtype)
+            for k, v in tree.init(g, torch.device("cpu")).items()
+        }
+        for _ in range(3)
+    ]
+    x = torch.randn(30, 971, generator=g)
+    hs = range(1, 65)
+    each = [tree.forward(m, x, hs) for m in members]
+    found = screen.forward_of(members, x, hs)
+    assert set(found) == set(each[0])
+    for (
+        k
+    ) in found:  # added up in their order, then divided by three: the logits averaged
+        assert torch.equal(found[k], (each[0][k] + each[1][k] + each[2][k]) / 3)
+    one = screen.forward_of(members[:1], x, hs)  # one member: its own, bit for bit
+    assert all(torch.equal(one[k], each[0][k]) for k in one)
+    base = {c: np.linspace(0.4, 0.6, 64) for c in screen.CHANCES}
+    calibrate = screen.calibrated(
+        {c: [0.5, 0.2, 1.5, 0.01] for c in screen.CHANCES}, base, torch.device("cpu")
+    )
+    seen = screen.tree_forecaster(members, calibrate=calibrate)(x)
+    wanted = calibrate(found)
+    for c in screen.CHANCES:
+        assert torch.equal(seen[c], torch.sigmoid(wanted[c]))
+    assert torch.equal(seen["z"], found["z"]) and torch.equal(seen["low"], found["low"])
+    logits = screen.tree_logits(members, calibrate)(x)
+    assert all(torch.equal(logits[c], wanted[c]) for c in screen.CHANCES)
+    assert screen.members_of(members[0]) == [members[0]]
 
 
 def test_learning_stops_once_the_quarter_goes_patience_epochs_without_a_new_least(
@@ -1557,31 +1644,59 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
     torch = pytest.importorskip("torch")
     small(monkeypatch)
     tiny_tree(monkeypatch)
+    two_seeds(monkeypatch)
     monkeypatch.setattr(screen.net_harness, "device", lambda: torch.device("cpu"))
     learn, judge = learning_tables(), judged_tables()
     record, learned = screen.screened(learn, judge, epochs=2, log=quiet)
     feed, _ = screen.feeds(learn, judge)
     kept, way = record["tree"]["epochs"], record["tree"]["way"]
-    again = stood(feed, kept)[-1][way]
-    assert all(torch.equal(learned["params"][k], again[k]) for k in again)
+    members = learned["members"]
+    again = ensemble_stood(feed, kept)[-1][way]
+    for member, mine in zip(members, again, strict=True):
+        assert all(torch.equal(member[k], mine[k]) for k in mine)
     assert kept in (1, 2) and len(record["tree"]["check"]) == 2
+    assert record["settings"]["seeds"] == [1, 2]
     assert record["tree"]["run"] == 2 and way in screen.WAYS
     assert record["settings"]["patience"] == 2
     assert record["settings"]["ways"] == ["last", "average"]
     _, judge_feed = screen.feeds(learn, judge)
     picked = screen.sample(judge_feed.count, screen.SAMPLE)
-    assert learned["scales"] == screen.scales_of(record["tree"])
+    assert learned["scales"] == screen.scales_of(record["tree"]["scales"])
     base = {c: learned["arrays"][f"base_{c}"] for c in screen.CHANCES}
     calibrate = screen.calibrated(learned["scales"], base, torch.device("cpu"))
     assert record["judged_loss"]["tree"] == screen.sample_losses(
-        judge_feed, picked, screen.tree_logits(learned["params"], calibrate)
+        judge_feed, picked, screen.tree_logits(members, calibrate)
     )
     assert (
         record["judged_loss"]["tree"]["up"]
-        != screen.sample_losses(
-            judge_feed, picked, screen.tree_logits(learned["params"])
-        )["up"]
+        != screen.sample_losses(judge_feed, picked, screen.tree_logits(members))["up"]
     )  # the scales were used
+    # one tree: the first member alone, with its own scales
+    alone = screen.calibrated(
+        screen.scales_of(record["tree"]["one"]), base, torch.device("cpu")
+    )
+    assert record["judged_loss"]["one tree"] == screen.sample_losses(
+        judge_feed, picked, screen.tree_logits(members[:1], alone)
+    )
+    assert record["judged_loss"]["one tree"] != record["judged_loss"]["tree"]
+    # in the karne, each forecaster's Brier score at each horizon is its own, pair by pair
+    every = torch.arange(judge_feed.count)
+    x, _ = judge_feed.inputs.batch(every)
+    target = judge_feed.targets(every, range(1, 65))
+    awake = target["awake"] > 0
+    for name, judged_as in (
+        ("tree", screen.tree_forecaster(members, calibrate=calibrate)),
+        ("one tree", screen.tree_forecaster(members[:1], calibrate=alone)),
+    ):
+        p = judged_as(x)["up"].double()
+        missed = torch.where(awake, (p - target["up"]) ** 2, 0.0).sum(dim=0)
+        brier = (missed / awake.sum(dim=0)).numpy()
+        np.testing.assert_allclose(
+            record["karne"]["forecasters"][name]["up"]["loss"][:60],
+            brier[:60],
+            rtol=1e-5,
+            err_msg=name,
+        )
     assert all(len(s) == 4 for s in learned["scales"].values())
     assert record["settings"]["scales"] == [0.01, 2.0, 200]
     ruler = screen.Ruler(learned["arrays"], torch.device("cpu"))
@@ -1590,7 +1705,14 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
     )
     k = record["karne"]
     assert k["days"] == 4 and k["pairs"][0] == 240 and k["pairs"][63] == 0
-    assert set(k["margins"]) == {"tree over ruler", "tree over base", "ruler over base"}
+    assert set(k["margins"]) == {
+        "tree over ruler",
+        "tree over base",
+        "ruler over base",
+        "tree over one tree",
+        "one tree over ruler",
+    }
+    assert set(k["forecasters"]) == {"tree", "one tree", "ruler"}
     assert np.isfinite(
         k["margins"]["tree over ruler"]["z"]["mean"][:59]
     ).all()  # 2+ a day
@@ -1625,7 +1747,9 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
     assert "The placebo" in path.read_text()
     screen.keep(tmp_path, "2026-12-01 10:00", learned)
     back = screen.kept(tmp_path, "2026-12-01 10:00", torch.device("cpu"))
-    assert all(torch.equal(back["params"][k], learned["params"][k]) for k in again)
+    assert len(back["members"]) == 2
+    for theirs, mine in zip(back["members"], members, strict=True):
+        assert all(torch.equal(theirs[k], mine[k]) for k in mine)
     assert all(
         np.array_equal(back["arrays"][k], v, equal_nan=True)
         for k, v in learned["arrays"].items()
@@ -1639,6 +1763,7 @@ def test_the_tree_without_qqq_is_judged_beside_the_screen_s(monkeypatch):
     torch = pytest.importorskip("torch")
     small(monkeypatch)
     tiny_tree(monkeypatch)
+    two_seeds(monkeypatch)
     monkeypatch.setattr(screen, "EPOCHS", 1)
     monkeypatch.setattr(screen.net_harness, "device", lambda: torch.device("cpu"))
     learn, judge = learning_tables(), judged_tables()
@@ -1652,7 +1777,7 @@ def test_the_tree_without_qqq_is_judged_beside_the_screen_s(monkeypatch):
     monkeypatch.setattr(screen, "calibrated", calibrated)
     record = screen.blind_screened(learn, judge, learned, log=quiet)
     # the screen's tree with the screen's scales, the tree without QQQ with its own
-    assert given == [learned["scales"], screen.scales_of(record["tree"])]
+    assert given == [learned["scales"], screen.scales_of(record["tree"]["scales"])]
     k = record["karne"]
     assert set(k["forecasters"]) == {"tree", "without QQQ", "ruler"}
     assert "market_move" not in k["forecasters"]["without QQQ"]
@@ -1660,11 +1785,14 @@ def test_the_tree_without_qqq_is_judged_beside_the_screen_s(monkeypatch):
     assert record["tree"]["epochs"] == 1 and len(record["tree"]["check"]) == 1
     feed, _ = screen.feeds(learn, judge)  # it learned without QQQ's moves, bit for bit
     way = record["tree"]["way"]
-    blind = stood(screen.WithoutQQQ(feed), 1)[0][way]
-    assert all(torch.equal(record["params"][k], blind[k]) for k in blind)
-    # its scales chosen on the quarter by its own tree, which never saw QQQ's moves
+    blind = ensemble_stood(screen.WithoutQQQ(feed), 1)[0][way]
+    for member, mine in zip(record["members"], blind, strict=True):
+        assert all(torch.equal(member[k], mine[k]) for k in mine)
+    # its scales chosen on the quarter by its own ensemble, which never saw QQQ's moves
     check = learn[0]["day"] >= screen.CHECK_FROM.toordinal()
-    states = stood(screen.Subset(screen.WithoutQQQ(feed), np.flatnonzero(~check)), 1)
+    states = ensemble_stood(
+        screen.Subset(screen.WithoutQQQ(feed), np.flatnonzero(~check)), 1
+    )
     base = {c: learned["arrays"][f"base_{c}"] for c in screen.CHANCES}
     found = screen.scale_losses(
         screen.WithoutQQQ(feed),

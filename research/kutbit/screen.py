@@ -86,7 +86,9 @@ FIT_YEAR, CHOOSE_YEAR = LEARN_YEARS
 # the learning years' last quarter, on which the tree's epochs are chosen
 CHECK_FROM = date(2017, 10, 1)
 JUDGE_YEAR = 2018
-SEED, EPOCHS, DECAY = 1, 10, 0.1  # the tree's; EPOCHS, the most it may learn
+# the tree's: the seeds of its ensemble, the first of them alone judged beside it as one
+# tree; EPOCHS, the most it may learn
+SEEDS, EPOCHS, DECAY = (1, 2, 3, 4, 5), 10, 0.1
 # the epochs the quarter's loss may go without a new least before the tree stops learning
 PATIENCE = 2
 # the tree's weights after an epoch: as they stand, or their average over the steps so far
@@ -522,19 +524,40 @@ class WithoutQQQ:
         return x, targets, cost
 
 
-def tree_forecaster(params: dict, blind: bool = False, calibrate=None):
+def members_of(params) -> list[dict]:
+    """A tree's weights as the members of an ensemble: one tree is an ensemble of one."""
+    return params if isinstance(params, list) else [params]
+
+
+def forward_of(members: list[dict], x, hs) -> dict:
+    """An ensemble's forecasts: each member's tree.forward, added up in their order and
+    divided by how many there are, the chances as logits. One member's are its own, bit for
+    bit."""
+    import tree
+
+    total = None
+    for params in members:
+        out = tree.forward(params, x, hs)
+        total = out if total is None else {k: total[k] + v for k, v in out.items()}
+    if len(members) == 1:
+        return total
+    return {k: v / len(members) for k, v in total.items()}
+
+
+def tree_forecaster(params, blind: bool = False, calibrate=None):
     """The tree's forecasts of standardised inputs at every horizon, its chances from 0 to 1:
-    tree.forecast's, or with `calibrate` (calibrated's), its chances' logits scaled first. A
+    one tree's or an ensemble's mean (forward_of), its chances' logits scaled first by
+    `calibrate` (calibrated's) if given; one tree without it gives tree.forecast's own. A
     blind tree's inputs lose QQQ's moves first, and it gives no forecasts of QQQ, since its
     market expert has not seen them."""
     import torch
-    import tree
 
     hs = horizons()
+    members = members_of(params)
     columns = None
     if blind:
         columns = torch.as_tensor(
-            QQQ_COLUMNS, device=next(iter(params.values())).device
+            QQQ_COLUMNS, device=next(iter(members[0].values())).device
         )
 
     def forecast(x):
@@ -542,7 +565,7 @@ def tree_forecaster(params: dict, blind: bool = False, calibrate=None):
             x = x.clone()
             x[:, columns] = 0.0
         with torch.no_grad():
-            out = tree.forward(params, x, hs)
+            out = forward_of(members, x, hs)
             if calibrate is not None:
                 out = calibrate(out)
         out = out | {c: torch.sigmoid(out[c]) for c in CHANCES}
@@ -598,15 +621,14 @@ class Subset:
         return self.feed.batch(self.rows[index], hs)
 
 
-def tree_logits(params: dict, calibrate=None):
-    """The tree's forecasts at every horizon, its chances as logits, as tree.loss takes them;
-    with `calibrate` (calibrated's), the chances' logits scaled."""
-    import tree
-
-    hs = horizons()
+def tree_logits(params, calibrate=None):
+    """One tree's or an ensemble's forecasts at every horizon (forward_of), the chances as
+    logits, as tree.loss takes them; with `calibrate` (calibrated's), the chances' logits
+    scaled."""
+    hs, members = horizons(), members_of(params)
     if calibrate is None:
-        return lambda x: tree.forward(params, x, hs)
-    return lambda x: calibrate(tree.forward(params, x, hs))
+        return lambda x: forward_of(members, x, hs)
+    return lambda x: calibrate(forward_of(members, x, hs))
 
 
 # --- the chances' scales --------------------------------------------------------------------
@@ -716,8 +738,8 @@ def chosen_scales(losses: dict, pairs: np.ndarray) -> dict:
 
 
 def scales_of(chosen: dict) -> dict:
-    """Each chance's scale in each band, from learned_tree's record of the tree."""
-    return {c: found["scale"] for c, found in chosen["scales"].items()}
+    """Each chance's scale in each band, from chosen_scales' record of them."""
+    return {c: found["scale"] for c, found in chosen.items()}
 
 
 def kept_choice(losses: list[dict]) -> tuple[int, str]:
@@ -746,18 +768,21 @@ def learned_tree(
     clock: dict | None = None,
 ):
     """The tree's epochs, its way and its chances' scales, chosen on the learning rows' last
-    quarter, and the tree learned for them; `check` marks the learning rows from CHECK_FROM on,
-    and `base` gives each chance's rate of up on the learning rows at each horizon.
+    quarter, and the tree learned for them, an ensemble of a member for each of SEEDS; `check`
+    marks the learning rows from CHECK_FROM on, and `base` gives each chance's rate of up on
+    the learning rows at each horizon.
 
-    The tree first learns (tree.learning, with SEED and DECAY) on the learning rows before the
-    quarter, one epoch at a time, for at most `epochs`. After each epoch its loss on the
-    quarter is taken, part by part, in both of WAYS: with its weights as they stand ("last")
-    and with their average ("average"). Once PATIENCE epochs in a row bring no new least, it
-    stops. The epoch and the way whose CHOSEN_BY parts add up to the least are kept. The tree
-    as it then stood, before it had seen the quarter, chooses each chance's scale in each band
-    on the quarter (chosen_scales). The tree learns again on all the learning rows for the
-    epochs kept, and keeps the weights of the way kept. The judged year is not looked at.
-    `clock` gets the seconds of each learning, of the losses and of the scales."""
+    Each member first learns (tree.learning, with its seed and DECAY) on the learning rows
+    before the quarter, all of them one epoch at a time, for at most `epochs`. After each
+    epoch the ensemble's loss on the quarter is taken, part by part, in both of WAYS: with its
+    members' weights as they stand ("last") and with their averages ("average"). Once PATIENCE
+    epochs in a row bring no new least, they stop. The epoch and the way whose CHOSEN_BY parts
+    add up to the least are kept. The ensemble as it then stood, before it had seen the
+    quarter, chooses each chance's scale in each band on the quarter (chosen_scales); its
+    first member alone chooses its own, as one tree. Each member learns again on all the
+    learning rows for the epochs kept, and keeps the weights of the way kept. The judged year
+    is not looked at. `clock` gets the seconds of each learning, of the losses and of the
+    scales."""
     import tree
 
     before, quarter = np.flatnonzero(~check), np.flatnonzero(check)
@@ -766,18 +791,19 @@ def learned_tree(
             f"the learning rows must hold days before {CHECK_FROM} and after"
         )
     losses, states, started, looked = [], [], time.time(), 0.0
-    steps = tree.learning(Subset(feed, before), DECAY, SEED)
-    next(steps)  # the weights as they start
+    learnings = [tree.learning(Subset(feed, before), DECAY, seed) for seed in SEEDS]
+    for steps in learnings:
+        next(steps)  # the weights as they start
     least, since = math.inf, 0
     for epoch in range(1, epochs + 1):
-        params, average = next(steps)
+        stood = [next(steps) for steps in learnings]
         began = time.time()
-        ways = {"last": params, "average": average}
-        states.append({way: copied(w) for way, w in ways.items()})
+        ways = {"last": [s[0] for s in stood], "average": [s[1] for s in stood]}
+        states.append({way: [copied(w) for w in ws] for way, ws in ways.items()})
         losses.append(
             {
-                way: sample_losses(feed, quarter, tree_logits(w))
-                for way, w in ways.items()
+                way: sample_losses(feed, quarter, tree_logits(ws))
+                for way, ws in ways.items()
             }
         )
         looked += time.time() - began
@@ -799,8 +825,9 @@ def learned_tree(
     chose = time.time() - started - looked
     kept, way = kept_choice(losses)
     began = time.time()
-    found, pairs = scale_losses(feed, quarter, tree_logits(states[kept - 1][way]), base)
-    scales = chosen_scales(found, pairs)
+    chooser = states[kept - 1][way]
+    scales = chosen_scales(*scale_losses(feed, quarter, tree_logits(chooser), base))
+    one = chosen_scales(*scale_losses(feed, quarter, tree_logits(chooser[:1]), base))
     scaled = time.time() - began
     log(
         f"  the tree: epoch {kept} of {len(losses)} kept, its {way} weights; the chances' "
@@ -812,11 +839,13 @@ def learned_tree(
         + f" ({scaled:.0f} s); it learns again on all the rows"
     )
     began = time.time()
-    steps = tree.learning(feed, DECAY, SEED)
-    next(steps)
-    for _ in range(kept):
-        params, average = next(steps)
-    params = copied(params if way == "last" else average)
+    members = []
+    for seed in SEEDS:
+        steps = tree.learning(feed, DECAY, seed)
+        next(steps)
+        for _ in range(kept):
+            params, average = next(steps)
+        members.append(copied(params if way == "last" else average))
     if clock is not None:
         clock |= {
             "choose": chose,
@@ -824,13 +853,15 @@ def learned_tree(
             "scales": scaled,
             "refit": time.time() - began,
         }
-    return params, {
+    return members, {
+        "seeds": list(SEEDS),
         "epochs": kept,
         "way": way,
         "run": len(losses),
         "average": tree.AVERAGE,
         "check": losses,
         "scales": scales,
+        "one": one,
     }
 
 
@@ -1334,16 +1365,19 @@ def screened(
     ruler = Ruler(arrays, learn.device)
     base = {c: arrays[f"base_{c}"] for c in CHANCES}
     check = learn_tables[0]["day"] >= CHECK_FROM.toordinal()
-    params, chosen_tree = learned_tree(learn, check, epochs, base, log, timing)
-    calibrate = calibrated(scales_of(chosen_tree), base, learn.device)
+    members, chosen_tree = learned_tree(learn, check, epochs, base, log, timing)
+    calibrate = calibrated(scales_of(chosen_tree["scales"]), base, learn.device)
+    alone = calibrated(scales_of(chosen_tree["one"]), base, learn.device)
     began = time.time()
     picked = sample(judge.count, SAMPLE)
     forecasters = {
-        "tree": tree_forecaster(params, calibrate=calibrate),
+        "tree": tree_forecaster(members, calibrate=calibrate),
+        "one tree": tree_forecaster(members[:1], calibrate=alone),
         "ruler": ruler.forecast,
     }
     judged_loss = {
-        "tree": sample_losses(judge, picked, tree_logits(params, calibrate)),
+        "tree": sample_losses(judge, picked, tree_logits(members, calibrate)),
+        "one tree": sample_losses(judge, picked, tree_logits(members[:1], alone)),
         "ruler": sample_losses(judge, picked, as_logits(ruler.forecast)),
     }
     cut = {name: cuts(judge, picked, f) for name, f in forecasters.items()}
@@ -1374,16 +1408,22 @@ def screened(
         "karne": karne_of(
             sums,
             tenths,
-            ["tree", "ruler"],
-            [("tree", "ruler"), ("tree", "base"), ("ruler", "base")],
+            ["tree", "one tree", "ruler"],
+            [
+                ("tree", "ruler"),
+                ("tree", "base"),
+                ("ruler", "base"),
+                ("tree", "one tree"),
+                ("one tree", "ruler"),
+            ],
         ),
         "timing": timing,
         "gpu_peak_gb": peaked,
     }
     return record, {
-        "params": params,
+        "members": members,
         "arrays": arrays,
-        "scales": scales_of(chosen_tree),
+        "scales": scales_of(chosen_tree["scales"]),
     }
 
 
@@ -1403,7 +1443,7 @@ def settings(epochs: int) -> dict:
     return {
         "learn": list(LEARN_YEARS),
         "judge": JUDGE_YEAR,
-        "seed": SEED,
+        "seeds": list(SEEDS),
         "epochs": epochs,
         "check_from": CHECK_FROM.isoformat(),
         "chosen_by": list(CHOSEN_BY),
@@ -1426,16 +1466,16 @@ def blind_screened(learn_tables, judge_tables, kept: dict, log=print) -> dict:
     ruler = Ruler(kept["arrays"], learn.device)
     base = {c: kept["arrays"][f"base_{c}"] for c in CHANCES}
     check = learn_tables[0]["day"] >= CHECK_FROM.toordinal()
-    params, chosen_tree = learned_tree(WithoutQQQ(learn), check, EPOCHS, base, log)
+    members, chosen_tree = learned_tree(WithoutQQQ(learn), check, EPOCHS, base, log)
     picked = sample(judge.count, SAMPLE)
     forecasters = {
         "tree": tree_forecaster(
-            kept["params"], calibrate=calibrated(kept["scales"], base, learn.device)
+            kept["members"], calibrate=calibrated(kept["scales"], base, learn.device)
         ),
         "without QQQ": tree_forecaster(
-            params,
+            members,
             blind=True,
-            calibrate=calibrated(scales_of(chosen_tree), base, learn.device),
+            calibrate=calibrated(scales_of(chosen_tree["scales"]), base, learn.device),
         ),
         "ruler": ruler.forecast,
     }
@@ -1451,7 +1491,7 @@ def blind_screened(learn_tables, judge_tables, kept: dict, log=print) -> dict:
             [("without QQQ", "tree"), ("without QQQ", "ruler"), ("tree", "ruler")],
         ),
         "timing": {"all": time.time() - started},
-        "params": params,
+        "members": members,
     }
 
 
@@ -1513,13 +1553,17 @@ def refusal(folder: Path, command: str, code: dict) -> str | None:
 
 
 def keep(folder: Path, stamp: str, learned: dict) -> None:
-    """The screen's tree, its chances' scales and the ruler, for `without-qqq`."""
+    """The screen's tree, its members' weights in order, its chances' scales and the ruler,
+    for `without-qqq`."""
     import torch
 
     folder.mkdir(parents=True, exist_ok=True)
-    params = {k: v.detach().cpu() for k, v in learned["params"].items()}
+    members = [
+        {k: v.detach().cpu() for k, v in params.items()}
+        for params in learned["members"]
+    ]
     torch.save(
-        {"stamp": stamp, "params": params, "scales": learned["scales"]},
+        {"stamp": stamp, "members": members, "scales": learned["scales"]},
         folder / "tree.pt",
     )
     np.savez(folder / "ruler.npz", stamp=np.array(stamp), **learned["arrays"])
@@ -1537,7 +1581,9 @@ def kept(folder: Path, stamp: str, device) -> dict:
     with np.load(folder / "ruler.npz") as stored:
         arrays = {k: stored[k] for k in stored.files if k != "stamp"}
     return {
-        "params": {k: v.to(device) for k, v in found["params"].items()},
+        "members": [
+            {k: v.to(device) for k, v in params.items()} for params in found["members"]
+        ],
         "arrays": arrays,
         "scales": found["scales"],
     }
@@ -2069,6 +2115,31 @@ def screen_section(record: dict, title: str) -> list[str]:
     margins = k["margins"]["tree over ruler"]
     days = k["days"]
     settings_ = record["settings"]
+    seeds = settings_.get("seeds", [settings_.get("seed")])
+    seeded = (
+        f"Seed {seeds[0]}"
+        if len(seeds) == 1
+        else f"An ensemble of {len(seeds)} seeds ({', '.join(map(str, seeds))})"
+    )
+    names = [n for n in ("tree", "one tree", "ruler") if n in k["forecasters"]]
+    alone = []
+    if "tree over one tree" in k["margins"]:  # what the seeds add
+        alone = [
+            "<h3>What the seeds add: the ensemble against one tree, its first seed alone</h3>",
+            (
+                "<p class=note>Blue where the ensemble's margin over one tree, day by day, "
+                f"reaches a t of {PROOF:g}. One tree learned the same epochs in the same way, "
+                "and its scales were chosen on the quarter for it alone.</p>"
+            ),
+            strip_svg(
+                k["margins"]["tree over one tree"],
+                SPECS,
+                "the ensemble against one tree",
+            ),
+            karne_table(k["margins"]["tree over one tree"], SPECS),
+            "<p class=note>One tree against the ruler:</p>",
+            karne_table(k["margins"]["one tree over ruler"], SPECS),
+        ]
     if "tree" in record:  # its epochs chosen on the learning years' last quarter
         kept = record["tree"]["epochs"]
         way = WAY_NAMES[record["tree"].get("way", "last")]
@@ -2134,7 +2205,7 @@ def screen_section(record: dict, title: str) -> list[str]:
         (
             f"<p class=note>Learned on {record['settings']['learn'][0]}-"
             f"{record['settings']['learn'][-1]}, judged on {record['settings']['judge']}: "
-            f"{record['rows']['judged']:,} rows on {days} days. Seed {settings_['seed']}, "
+            f"{record['rows']['judged']:,} rows on {days} days. {seeded}, "
             f"{epochs}, decay {settings_['decay']:g}. "
             "A t is in brackets; a specialist is ahead of its ruler where its margin, day by "
             f"day, reaches a t of {PROOF:g}.</p>"
@@ -2143,15 +2214,16 @@ def screen_section(record: dict, title: str) -> list[str]:
         strip_svg(margins, SPECS, "the tree's specialists against their rulers"),
         karne_table(margins, SPECS),
         horizon_table(margins, SPECS),
+        *alone,
         "<h3>Does it pay? The strongest 1% of the return's forecasts, after their own cost</h3>",
-        strongest_table(k, ["tree", "ruler"]),
+        strongest_table(k, names),
         *scaled,
         "<h3>The direction's chances: in each tenth, the chance said → how often up came</h3>",
         tenths_table(k, "tree", "up"),
         "<p class=note>The ruler's:</p>",
         tenths_table(k, "ruler", "up"),
         "<h3>Every measure, band by band</h3>",
-        measures_table(k, ["tree", "ruler"]),
+        measures_table(k, names),
         "<h3>The market expert against its rulers (information only)</h3>",
         strip_svg(margins, MARKET_SPECS, "the market expert against its rulers"),
         karne_table(margins, MARKET_SPECS),
@@ -2287,7 +2359,7 @@ def main(argv: list[str]) -> None:
         record = blind_screened(
             learn, judge, kept(folder, screen["run_utc"], net_harness.device())
         )
-        record.pop("params")
+        record.pop("members")
     record |= {"run_utc": stamp, "code": code, "seconds": time.time() - started}
     path = write(folder, name, record)
     print(f"{argv[0]}: done ({record['seconds']:.0f} s); {path}")

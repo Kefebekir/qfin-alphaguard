@@ -350,19 +350,28 @@ PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
 
 ## The screen
 
-`screen.py` is the tree's screen, step 2c. The tree learns on 2016-2017 with one seed and a decay
-of 0.1, for as many epochs, at most 10, as did best on the learning years' last quarter:
-- it first learns on the rows before 1 October 2017;
-- after each epoch its loss on the quarter from then on is taken twice: with its weights as they
-  stand, and with their average over every step so far, mostly the last 1,000
-  (`TREE_GUIDE.md`, step 6);
-- it stops once two epochs in a row bring no new least;
+`screen.py` is the tree's screen, step 2c. The tree is an ensemble of five: a member for each of
+the seeds 1 to 5, each learned as `tree.learning` learns it, with a decay of 0.1. Its forecast
+is the members' mean, the chances' logits averaged. They learn side by side for as many epochs,
+at most 10, as did best on the learning years' last quarter:
+- they first learn on the rows before 1 October 2017;
+- after each epoch the ensemble's loss on the quarter from then on is taken twice: with the
+  members' weights as they stand, and with their averages over every step so far, mostly the
+  last 1,000 (`TREE_GUIDE.md`, step 6);
+- they stop once two epochs in a row bring no new least;
 - the epoch and the weights, as they stand or averaged, whose horizon KUTBITs' losses add up to
   the least are kept (the market expert's do not choose);
-- then it learns again on all of 2016-2017 for that many epochs and keeps the same weights.
+- then each member learns again on all of 2016-2017 for that many epochs and keeps the same
+  weights.
 
-Its chances are then scaled (temperature scaling; Guo et al., ICML 2017). A chance's logit l
-becomes b + s·(l − b), where b is the logit of the learning rows' rate of up at its horizon:
+Beside the ensemble the karne judges one tree, the first member alone, with scales chosen for
+it alone. The gap between the two is what the seeds add: what one tree learns by heart differs
+from seed to seed, and the mean keeps less of it (Lakshminarayanan et al., NeurIPS 2017; Gu,
+Kelly and Xiu 2020 average their networks over seeds the same way).
+
+The ensemble's chances are then scaled (temperature scaling; Guo et al., ICML 2017). A chance's
+logit l becomes b + s·(l − b), where b is the logit of the learning rows' rate of up at its
+horizon:
 - a scale s below 1 pulls the tree's chances toward that rate, and above 1 pushes them away;
 - at each horizon their order is kept, so the correlations and the strongest 1% are unchanged;
   only the Brier score and the calibration move;
@@ -406,16 +415,19 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 ```
 
 - `smoke`: the first 30 random-walk days of each year and of the check quarter through every
-  step, timed; it shows no score. On the laptop it takes about four minutes.
-  - It puts a full screen at about 20 minutes if the first epoch is kept, so that two more are
-    learned, and at 60 if all ten are learned and kept.
-  - Each epoch on the rows before the quarter takes about 2 minutes, and reading the quarter
-    after it, in both ways, 0.7. Learning again on all the rows takes 2.3 an epoch.
-  - The ruler takes 5, the chances' scales under 2 and the karne 2.5.
-  - On the walks the average's loss on the quarter was a little below the weights' (3.6099
-    against 3.6117), so the average was kept.
-  - The scales chosen there were 0.07-0.58 for a stock's direction and 0.01-0.09 for QQQ's.
-    Where nothing can be known, the chances stay near the rate of up.
+  step, timed; it shows no score. On the laptop it takes about ten minutes.
+  - It puts a full screen at about 70 minutes if the first epoch is kept, so that two more are
+    learned, and at 270 if all ten are learned and kept.
+  - Each epoch of the five members on the rows before the quarter takes about 10 minutes, and
+    reading the quarter after it, in both ways, 3.5. Learning again on all the rows takes 11.5
+    an epoch.
+  - The ruler takes 5, the scales of the ensemble and of one tree 5, and the karne 9.
+  - One tree took about a fifth of each of those: a screen of one tree was about 20 minutes.
+    `SEEDS` sets how many members there are.
+  - On the walks the ensemble's loss on the quarter, 3.6022, was below one tree's, 3.6117: a
+    mean keeps less noise.
+  - Its chances' scales there were 0.01 in most bands. Where nothing can be known, the chances
+    stay at the rate of up.
 - `placebo`: the screen on random walks. No direction measure (each day's correlation of the
   return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
   them, and the strongest 1%) may reach |t| 3 in any band. Losses are shown, not gated: a
@@ -433,10 +445,13 @@ numpy and the skill test's own functions; that the epochs are chosen on the quar
 each epoch's loss from the tree as it then stood; that each scale's cross-entropy on the quarter
 is every pair's own, that each band keeps the scale whose loss over its pairs is least, and that
 the scales come from the tree of the epoch kept; that learning stops once two epochs in a row
-bring no new least, in either way; and that the tree it keeps is `tree.learning`'s, bit for
-bit, in the way kept, judged with its scales. Each change came with planted bugs, each caught:
-103 with the scales (36 new and the 67 before them), and 28 with the average and the patience
-in `tree.py` and `screen.py`. The tests that need PyTorch run in `data/llmenv`:
+bring no new least, in either way; that each member it keeps is `tree.learning`'s with its own
+seed, bit for bit, in the way kept; that the ensemble forecasts its members' mean; and that each
+tree's Brier score in the karne, the ensemble's and one tree's, is its own, pair by pair. The
+tests learn ensembles of two, so that they run in seconds. Each change came with planted bugs,
+each caught: 103 with the scales (36 new and the 67 before them), 28 with the average and the
+patience in `tree.py` and `screen.py`, and 19 with the ensemble. The tests that need PyTorch run
+in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py
