@@ -29,6 +29,7 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80% |
 | The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run twice on 1 December: with its epochs chosen on 2017's last quarter, the return beat its ridge at 246 of 389 horizons, the size, the worst and best moments and the range at 359-383, the direction at 128; its chances were still too sure, and nothing paid its own cost |
 | The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
+| The members: each member of the screen's ensemble judged alone on 2018 beside it, a diagnostic | `members.py` → `data/kutbit/screen/members.html` | written; Efe runs it after the third screen, about 20 minutes |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -485,6 +486,57 @@ rulers on 2018:
 The tree kept is the first screen's tree after its first epoch: the rule was new, its choice the
 same. Next come temperature scaling for the chances, an average of the weights with patience,
 and a seed ensemble, each chosen on the check quarter (`TECHNIQUES.md`).
+
+The third screen, on 1-2 December 2026, judged the ensemble of five seeds, scaled, its weights
+averaged. The placebo passed. The quarter kept the first epoch and the averaged weights; the
+patience stopped learning after three epochs, and the screen took 71 minutes. Against their
+rulers on 2018:
+- the direction's chances were no longer too sure: its Brier score was nowhere worse than the
+  rate of up's (t +2.6, +0.6, −0.2, −0.8, −0.8 and −1.8), and the largest gap between what its
+  chances said and how often up came was 0.013-0.043 (0.021-0.067 before);
+- the direction was ahead at 176 horizons and behind at none; at 1-5 minutes it was no longer
+  behind the ridge;
+- the size was ahead at 383 horizons, the best moment at 374, the range at 383 and the worst
+  moment at 366;
+- the return was ahead at 192 horizons, against 246 before. It gained at 1-5 minutes, now ahead
+  of the ridge (t 3.4), and lost from 16 minutes on: its correlation was 0.0141, 0.0124, 0.0099
+  and 0.0032 in the four long bands, against 0.0181, 0.0173, 0.0129 and 0.0074;
+- the strongest 1% lost more after their cost: about 2.2 bps a signal at 16-60 minutes, against
+  about 0.9.
+
+Against its first member alone, the ensemble helped the direction (t 2.0 to 7.4 at 1-120
+minutes), the risk specialists and QQQ's direction, but forecast the return less well at 31
+minutes and beyond (t −2.0, −1.5 and −2.1). The first seed's averaged weights also forecast the
+return less well at 16-60 minutes than its weights as they stood on the second screen. Averaging
+members seldom lowers a correlation, so `members.py` takes the ensemble apart.
+
+## The members
+
+`members.py` judges each member the screen kept alone on 2018, beside the ensemble, and learns
+nothing:
+- for each band it names the best member, where the first seed ranks among the five, and how
+  many members are above the ensemble, day by day;
+- if the first seed is the best of the five at the long horizons, it was luck, and the ensemble
+  is the fairer picture;
+- if most members beat the ensemble there, the averaging is at fault.
+
+A member's chances are its own, not scaled: what is read is its correlations, its margins over
+the ensemble and its strongest 1%. It runs after a screen on today's code, from the tree and the
+ruler that screen kept, in about 20 minutes. It looks at 2018 once more, so every run is kept
+in `data/kutbit/screen/`, beside its page, `members.html`. It is not one of the screen's code
+files, so adding it leaves the screen's records valid.
+
+```bash
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/members.py
+```
+
+The tests check, on made-up sessions:
+- that the ensemble is judged as the screen judged it;
+- that the first seed alone is the screen's one tree, in all but its chances;
+- that each member's chances are `tree.forecast`'s own, pair by pair;
+- the reading, by hand.
+
+14 planted bugs are each caught.
 
 ## The hedge study
 

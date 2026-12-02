@@ -47,14 +47,15 @@ here. At the end of each step, this list says what comes next.
 | Technique | Level | What it did | Source |
 |---|---|---|---|
 | Early stopping on the check quarter | specialists | The tree's epochs are chosen on 2017Q4 (#139). One was kept. The return then beat its ridge at 246 horizons instead of 93. | Gu, Kelly, Xiu 2020 |
+| Temperature scaling, toward the learning rows' rate of up | calibration | #141. On the third screen the direction's Brier score was no longer worse than the rate of up's in any band (t +2.6 to −1.8, against −4.2 to −2.8 before), and its chances' largest gap from what came fell to 0.013-0.043. | Guo et al., ICML 2017 (arXiv:1706.04599) |
+| An average of the weights (EMA), and patience | specialists | #142. The quarter chose the average, and the patience stopped learning after three epochs, so the smoke put a screen of one tree at 20 minutes, not 36. On 2018 the first seed's averaged weights forecast the return less well at 16-60 minutes than its weights as they stood (a correlation of about 0.015 against 0.018). | Morales-Brotons et al. 2024 (arXiv:2411.18704); Izmailov et al., UAI 2018 (arXiv:1803.05407) |
+| A seed ensemble of five | specialists | #143. Against its first member alone, the ensemble raised the direction's correlation (t 2.0 to 7.4 at 1-120 minutes), the risk specialists and QQQ's direction. At 31 minutes and beyond it lowered the return's (t −2.0 to −2.1); `members.py` takes it apart to see why. A screen takes 71 minutes. | Lakshminarayanan et al., NeurIPS 2017 (arXiv:1612.01474); Gu, Kelly, Xiu 2020 |
 
-## Now: this series, one pull request each
+## Now
 
-| Technique | Level | Why now | Source |
-|---|---|---|---|
-| Temperature scaling, toward the learning rows' rate of up | calibration | The direction's chances are too sure. Its Brier score is worse than the rate of up's in every band. | Guo et al., ICML 2017 (arXiv:1706.04599) |
-| An average of the weights (EMA), and patience | specialists | The tree learns its rows by heart after one epoch. Averaging the last steps smooths their noise. Patience stops the learning once the quarter stops improving. | Morales-Brotons et al. 2024 (arXiv:2411.18704); Izmailov et al., UAI 2018 (arXiv:1803.05407) |
-| A seed ensemble | specialists | What is learned by heart differs from seed to seed, so it averages out. The seeds' spread also measures doubt, for the top KUTBIT. | Lakshminarayanan et al., NeurIPS 2017 (arXiv:1612.01474); Gu, Kelly, Xiu 2020 |
+| What | Why |
+|---|---|
+| Each member of the ensemble judged alone on 2018 (`members.py`, a diagnostic, nothing learned) | If the first seed is the best of the five at the long horizons, the ensemble is the fairer picture and step 3 comes next. If most members beat the ensemble there, the way of the weights is chosen per band on the quarter, by the return's correlation. |
 
 ## Step 3: as each level is built
 
