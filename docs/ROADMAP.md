@@ -172,10 +172,16 @@ week alongside university.
     and the direction at 128, but its chances were still too sure, and the strongest 1% still
     paid their own cost nowhere (about −0.9 bps a signal at 16-60 minutes). Next, each chosen
     on the check quarter: temperature scaling for the chances, an average of the weights with
-    patience, and a seed ensemble; then the initiative, the commanders and the top KUTBIT,
-    before any rules are written. `research/kutbit/TECHNIQUES.md` keeps every learning
-    technique surveyed, tried or not, and why. The bank of real paths and the simulator wait
-    for a forecast that pays its own costs.
+    patience, and a seed ensemble (#141-#143). The third screen, of an ensemble of five seeds,
+    fixed the chances: the direction's Brier score was nowhere worse than the rate of up's,
+    and the direction was ahead at 176 horizons. But the return fell back from 16 minutes on
+    (ahead at 192 horizons), and the strongest 1% lost about 2.2 bps a signal after their cost
+    at 16-60 minutes. The ensemble forecast the return less well there than its first member
+    alone, so `research/kutbit/members.py` now judges each member alone before anything is
+    chosen; then the initiative, the commanders and the top KUTBIT, before any rules are
+    written. `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or
+    not, and why. The bank of real paths and the simulator wait for a forecast that pays its
+    own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
   subscription ended; its history to 10 November is kept as it is and continued each night
   with Alpaca's daily bars and corporate actions. Every stored return is unchanged, and on

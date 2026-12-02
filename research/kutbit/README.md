@@ -486,6 +486,29 @@ The tree kept is the first screen's tree after its first epoch: the rule was new
 same. Next come temperature scaling for the chances, an average of the weights with patience,
 and a seed ensemble, each chosen on the check quarter (`TECHNIQUES.md`).
 
+The third screen, on 1-2 December 2026, judged the ensemble of five seeds, scaled, its weights
+averaged. The placebo passed. The quarter kept the first epoch and the averaged weights; the
+patience stopped learning after three epochs, and the screen took 71 minutes. Against their
+rulers on 2018:
+- the direction's chances were no longer too sure: its Brier score was nowhere worse than the
+  rate of up's (t +2.6, +0.6, −0.2, −0.8, −0.8 and −1.8), and the largest gap between what its
+  chances said and how often up came was 0.013-0.043 (0.021-0.067 before);
+- the direction was ahead at 176 horizons and behind at none; at 1-5 minutes it was no longer
+  behind the ridge;
+- the size was ahead at 383 horizons, the best moment at 374, the range at 383 and the worst
+  moment at 366;
+- the return was ahead at 192 horizons, against 246 before. It gained at 1-5 minutes, now ahead
+  of the ridge (t 3.4), and lost from 16 minutes on: its correlation was 0.0141, 0.0124, 0.0099
+  and 0.0032 in the four long bands, against 0.0181, 0.0173, 0.0129 and 0.0074;
+- the strongest 1% lost more after their cost: about 2.2 bps a signal at 16-60 minutes, against
+  about 0.9.
+
+Against its first member alone, the ensemble helped the direction (t 2.0 to 7.4 at 1-120
+minutes), the risk specialists and QQQ's direction, but forecast the return less well at 31
+minutes and beyond (t −2.0, −1.5 and −2.1). The first seed's averaged weights also forecast the
+return less well at 16-60 minutes than its weights as they stood on the second screen. Averaging
+members seldom lowers a correlation, so `members.py` takes the ensemble apart.
+
 ## The hedge study
 
 Decision 0025's evidence. On 876,570 stock windows of 30 minutes in 2016-2021, an edge is
