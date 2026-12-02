@@ -324,6 +324,8 @@ touched.
 The tree gives every minute ahead to the close its own KUTBIT, without 389 separate networks. One
 eye reads the inputs once, and each horizon reads it through its own identity, so near horizons
 think alike and far ones may not. Six specialists each answer one question: up or down, how
-much, how big, how bad on the way, how good on the way, and in what range. A small market expert
-watches only QQQ. Every part starts at zero, learns only where its KUTBIT is awake, and is
+much, how big, how bad on the way, how good on the way, and in what range. Two more ask whether
+the move will pay its round trip upward or downward, hearing each other as a moderator decides,
+and a judge above them weighs the two with the round trip. A small market expert watches only
+QQQ. Every part starts at zero, learns only where its KUTBIT is awake, and is
 written by hand, down to Adam and to the slope of a softplus at zero.

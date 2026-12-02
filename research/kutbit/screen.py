@@ -107,7 +107,23 @@ CHANCES = ("up", "market_up")
 PAIR = ("rise", "fall")
 # the parts of tree.loss the horizon KUTBITs answer for: they choose the tree's epochs, while
 # the market expert's are for information
-CHOSEN_BY = ("up", "z", "size", "worst", "best", "low", "high")
+CHOSEN_BY = (
+    "up",
+    "z",
+    "size",
+    "worst",
+    "best",
+    "low",
+    "high",
+    "rise",
+    "fall",
+    "beyond",
+)
+# the judge's chances of up and of down beyond the round trip; flat's is what is left
+JUDGE_CHANCES = ("beyond_up", "beyond_down")
+# three views of the tree's direction, each judged as a return forecast: the judge's lean,
+# P(up) − P(down); the rise and fall pair's, P(rise) − P(fall); the old direction's, 2·P(up) − 1
+VIEWS = ("lean", "pair lean", "old lean")
 QQQ_COLUMNS = tuple(  # QQQ's move in each minute of the window
     minute * len(CHANNELS) + CHANNELS.index("market") for minute in range(WINDOW)
 )
@@ -450,8 +466,8 @@ class Ruler:
             (on(arrays["low"]), on(arrays["high"])) if "low" in arrays else None
         )
 
-    def forecast(self, x) -> dict:
-        out = {}
+    def forecast(self, x, cost=None) -> dict:
+        out = {}  # the ridges need no round trip
         for kind, (_, names) in KINDS.items():
             w, b, columns = self.parts[kind]
             seen = x if columns is None else x[:, columns]
@@ -531,15 +547,15 @@ def members_of(params) -> list[dict]:
     return params if isinstance(params, list) else [params]
 
 
-def forward_of(members: list[dict], x, hs) -> dict:
+def forward_of(members: list[dict], x, hs, cost=None) -> dict:
     """An ensemble's forecasts: each member's tree.forward, added up in their order and
     divided by how many there are, the chances as logits. One member's are its own, bit for
-    bit."""
+    bit. Given each row's round trip `cost`, the judges' log-odds are averaged too."""
     import tree
 
     total = None
     for params in members:
-        out = tree.forward(params, x, hs)
+        out = tree.forward(params, x, hs, cost)
         total = out if total is None else {k: total[k] + v for k, v in out.items()}
     if len(members) == 1:
         return total
@@ -562,15 +578,21 @@ def tree_forecaster(params, blind: bool = False, calibrate=None):
             QQQ_COLUMNS, device=next(iter(members[0].values())).device
         )
 
-    def forecast(x):
+    def forecast(x, cost=None):
         if columns is not None:
             x = x.clone()
             x[:, columns] = 0.0
         with torch.no_grad():
-            out = forward_of(members, x, hs)
+            out = forward_of(members, x, hs, cost)
             if calibrate is not None:
                 out = calibrate(out)
         out = out | {c: torch.sigmoid(out[c]) for c in CHANCES + PAIR}
+        if "beyond_up" in out:  # the judge's three chances, as tree.forecast gives them
+            flat = torch.zeros_like(out["beyond_up"])
+            three = torch.softmax(
+                torch.stack([out["beyond_up"], flat, out["beyond_down"]]), dim=0
+            )
+            out |= {"beyond_up": three[0], "beyond_down": three[2]}
         if blind:
             out = {k: v for k, v in out.items() if not k.startswith("market_")}
         return out
@@ -583,8 +605,8 @@ def as_logits(forecaster):
     0 or 1 is kept EDGE away from them first."""
     import torch
 
-    def forecast(x):
-        out = forecaster(x)
+    def forecast(x, cost=None):
+        out = forecaster(x, cost)
         return out | {
             c: torch.logit(out[c].clamp(EDGE, 1 - EDGE)) for c in CHANCES if c in out
         }
@@ -601,9 +623,9 @@ def sample_losses(feed, rows: np.ndarray, forecaster) -> dict:
     totals, pairs, hs = {}, 0, horizons()
     with torch.no_grad():
         for _, _, index in positions(rows, feed.device):
-            x, targets, _ = feed.batch(index, hs)
+            x, targets, cost = feed.batch(index, hs)
             n = int(targets["awake"].sum())
-            _, parts = tree.loss(forecaster(x), targets)
+            _, parts = tree.loss(forecaster(x, cost), targets)
             pairs += n
             for name, value in parts.items():
                 totals[name] = totals.get(name, 0.0) + float(value) * n
@@ -626,11 +648,43 @@ class Subset:
 def tree_logits(params, calibrate=None):
     """One tree's or an ensemble's forecasts at every horizon (forward_of), the chances as
     logits, as tree.loss takes them; with `calibrate` (calibrated's), the chances' logits
-    scaled."""
+    scaled. Given each row's round trip, the judge's log-odds too."""
     hs, members = horizons(), members_of(params)
     if calibrate is None:
-        return lambda x: forward_of(members, x, hs)
-    return lambda x: calibrate(forward_of(members, x, hs))
+        return lambda x, cost=None: forward_of(members, x, hs, cost)
+    return lambda x, cost=None: calibrate(forward_of(members, x, hs, cost))
+
+
+def cached(forecaster):
+    """The forecaster, remembering its last forecast: asked again of the same inputs, it gives
+    the same forecast without making it again, so that views of one tree cost one forecast a
+    chunk."""
+    last = {}
+
+    def forecast(x, cost=None):
+        if last.get("x") is not x or last.get("cost") is not cost:
+            last.clear()
+            last.update(x=x, cost=cost, out=forecaster(x, cost))
+        return last["out"]
+
+    return forecast
+
+
+def views_of(forecaster) -> dict:
+    """Three views of a tree's direction, each a forecaster giving only `z`, so that the karne
+    judges it as it judges a return forecast: each day's correlation with the return, and its
+    strongest 1% after their own cost. "lean", the judge's P(up) − P(down) beyond the round
+    trip; "pair lean", the rise and fall specialists' P(rise) − P(fall); "old lean", the old
+    direction specialist's 2·P(up) − 1. `forecaster` gives chances; it should be cached."""
+
+    def view(lean):
+        return lambda x, cost=None: {"z": lean(forecaster(x, cost))}
+
+    return {
+        "lean": view(lambda out: out["beyond_up"] - out["beyond_down"]),
+        "pair lean": view(lambda out: out["rise"] - out["fall"]),
+        "old lean": view(lambda out: 2 * out["up"] - 1),
+    }
 
 
 # --- the chances' scales --------------------------------------------------------------------
@@ -692,6 +746,7 @@ def scale_losses(
     pairs = torch.zeros(MOST, dtype=torch.float64, device=device)
     with torch.no_grad():
         for _, _, index in positions(rows, device, CHUNK // 2):
+            # the scales are up's and QQQ's, which the round trip does not touch
             x, targets, _ = feed.batch(index, hs)
             out, awake = forecaster(x), targets["awake"]
             pairs += awake.sum(dim=0)
@@ -890,7 +945,7 @@ def cuts(feed, rows: np.ndarray, forecaster) -> dict:
         for start, part, index in positions(rows, feed.device):
             x, _ = feed.inputs.batch(index)
             awake = awake_at(feed, index)
-            out = forecaster(x)
+            out = forecaster(x, feed.cost[index])
             keep = slice(start, start + len(part))
             size[keep] = (
                 torch.where(awake, out["z"].double().abs(), torch.nan).cpu().numpy()
@@ -1044,8 +1099,10 @@ def judged(feed, day: np.ndarray, forecasters: dict, cut: dict, base: dict, log=
             for c in CHANCES:
                 missed = torch.where(awake, (rates[c][None, :] - ctx["y"][c]) ** 2, 0.0)
                 karne.add(("base", "brier", c), ctx["day"], missed)
+            # one object a chunk, so a cached tree is asked once
+            cost = feed.cost[index]
             for name, forecaster in forecasters.items():
-                judged_one(karne, name, forecaster(x), target, ctx)
+                judged_one(karne, name, forecaster(x, cost), target, ctx)
     log(f"  the karne: {feed.count:,} rows judged ({time.time() - started:.0f} s)")
     sums, tenths = karne.numpy()
     return sums, tenths, days
@@ -1261,7 +1318,9 @@ def verdict(karne: dict) -> dict:
     any band. For the tree and the ruler: each day's correlation with what came of the return,
     the direction, QQQ's move and QQQ's direction; the strongest 1%'s return after their cost,
     on the earning side. And the tree's margins over the ruler in the return's and the
-    direction's correlation. A t that is not a number has not reached.
+    direction's correlation. Where the record has the direction study's views: the judge's
+    lean, its correlation with the return and its strongest 1%, and its margin over the old
+    direction. A t that is not a number has not reached.
 
     A loss is not asked: a forecast's own noise adds to its loss every day, so a noisier
     forecaster loses to a quieter one by a steady margin even where nothing can be known."""
@@ -1284,6 +1343,19 @@ def verdict(karne: dict) -> dict:
     for spec in ("z", "up"):
         for band, found in zip(BANDS, m["tree over ruler"][spec]["bands"], strict=True):
             checks.append((f"tree over ruler, {spec}, {label(band)}", found["t"], 2))
+    if "lean" in f:
+        for band, found in zip(BANDS, f["lean"]["z"]["corr_bands"], strict=True):
+            checks.append(
+                (f"lean, each day's correlation, {label(band)}", found["t"], 2)
+            )
+        for band, found in zip(BANDS, f["lean"]["strongest"]["bands"], strict=True):
+            checks.append(
+                (f"lean, the strongest 1% after cost, {label(band)}", found["t"], 1)
+            )
+        for band, found in zip(
+            BANDS, m["lean over old lean"]["z"]["bands"], strict=True
+        ):
+            checks.append((f"lean over old lean, {label(band)}", found["t"], 2))
     finite = [c for c in checks if c[1] is not None and math.isfinite(c[1])]
     reached = [c for c in finite if (abs(c[1]) if c[2] == 2 else c[1]) >= PLACEBO_T]
     largest = max(finite, key=lambda c: abs(c[1]), default=("none", math.nan, 2))
@@ -1372,11 +1444,12 @@ def screened(
     alone = calibrated(scales_of(chosen_tree["one"]), base, learn.device)
     began = time.time()
     picked = sample(judge.count, SAMPLE)
+    ensemble = cached(tree_forecaster(members, calibrate=calibrate))
     forecasters = {
-        "tree": tree_forecaster(members, calibrate=calibrate),
+        "tree": ensemble,
         "one tree": tree_forecaster(members[:1], calibrate=alone),
         "ruler": ruler.forecast,
-    }
+    } | views_of(ensemble)
     judged_loss = {
         "tree": sample_losses(judge, picked, tree_logits(members, calibrate)),
         "one tree": sample_losses(judge, picked, tree_logits(members[:1], alone)),
@@ -1410,13 +1483,19 @@ def screened(
         "karne": karne_of(
             sums,
             tenths,
-            ["tree", "one tree", "ruler"],
+            ["tree", "one tree", "ruler", *VIEWS],
             [
                 ("tree", "ruler"),
                 ("tree", "base"),
                 ("ruler", "base"),
                 ("tree", "one tree"),
                 ("one tree", "ruler"),
+                # the direction study: the judge against the old direction, the pair and
+                # the ridge's return; the pair against the old direction
+                ("lean", "old lean"),
+                ("lean", "pair lean"),
+                ("lean", "ruler"),
+                ("pair lean", "old lean"),
             ],
         ),
         "timing": timing,
@@ -1897,14 +1976,47 @@ def check_lines(found: dict) -> tuple[dict, tuple[int, str]]:
     """The KUTBITs' loss on the quarter after each epoch, a line for each way of the weights,
     and the epoch and line kept; from a record of before the average, one line."""
     check = found["check"]
+
+    # a record from before rise and fall has fewer parts
+    def total(parts: dict) -> float:
+        return sum(parts[p] for p in CHOSEN_BY if p in parts)
+
     if check and "last" in check[0]:
-        lines = {
-            WAY_NAMES[way]: [sum(e[way][p] for p in CHOSEN_BY) for e in check]
-            for way in WAYS
-        }
+        lines = {WAY_NAMES[way]: [total(e[way]) for e in check] for way in WAYS}
         return lines, (found["epochs"], WAY_NAMES[found["way"]])
-    lines = {WAY_NAMES["last"]: [sum(e[p] for p in CHOSEN_BY) for e in check]}
+    lines = {WAY_NAMES["last"]: [total(e) for e in check]}
     return lines, (found["epochs"], WAY_NAMES["last"])
+
+
+# the direction study's comparisons, as the page names them
+VIEW_PAIRS = {
+    "lean over old lean": "the judge against the old direction",
+    "lean over pair lean": "the judge against rise and fall without it",
+    "pair lean over old lean": "rise and fall against the old direction",
+    "lean over ruler": "the judge against the ridge's return",
+}
+VIEW_NAMES = {
+    "lean": "the judge's lean",
+    "pair lean": "rise − fall",
+    "old lean": "the old direction",
+    "tree": "the return specialist",
+    "ruler": "the ridge's return",
+}
+
+
+def views_table(karne: dict) -> str:
+    """The direction study's views: each pair's margin in each band, with how many horizons it
+    is ahead at, neither and behind; then each view's correlation with the return, day by
+    day."""
+    head = ["", "ahead", "neither", "behind", *(label(b) for b in BANDS)]
+    rows = []
+    for key, name in VIEW_PAIRS.items():
+        m = karne["margins"][key]["z"]
+        rows.append([name, *counted(m), *(with_t(b) for b in m["bands"])])
+    for key, name in VIEW_NAMES.items():
+        bands = karne["forecasters"][key]["z"]["corr_bands"]
+        rows.append([f"{name}: its correlation", "", "", "", *map(with_t, bands)])
+    return costs.table_html(head, rows, numeric_from=1)
 
 
 PARTS = NAMES | {"low": "range, its 10%", "high": "range, its 90%"}
@@ -1936,22 +2048,26 @@ def karne_table(margins: dict, specs) -> str:
         if spec not in margins:
             continue
         m = margins[spec]
-        marks = [
-            x
-            for x, t in zip(m["mark"], m["t"], strict=True)
-            if t is not None and math.isfinite(t)
-        ]
         rows.append(
             [
                 NAMES[spec],
                 MEASURED[m["measure"]],
-                str(marks.count(1)),
-                str(marks.count(0)),
-                str(marks.count(-1)),
+                *counted(m),
                 *(with_t(band) for band in m["bands"]),
             ]
         )
     return costs.table_html(head, rows, numeric_from=2)
+
+
+def counted(m: dict) -> list[str]:
+    """How many horizons a margin is ahead at, neither and behind, of those it was measured
+    at."""
+    marks = [
+        x
+        for x, t in zip(m["mark"], m["t"], strict=True)
+        if t is not None and math.isfinite(t)
+    ]
+    return [str(marks.count(1)), str(marks.count(0)), str(marks.count(-1))]
 
 
 def measures_table(karne: dict, names: list[str]) -> str:
@@ -2124,6 +2240,26 @@ def screen_section(record: dict, title: str) -> list[str]:
         else f"An ensemble of {len(seeds)} seeds ({', '.join(map(str, seeds))})"
     )
     names = [n for n in ("tree", "one tree", "ruler") if n in k["forecasters"]]
+    study = []
+    if "lean over old lean" in k["margins"]:  # the direction study, step 1
+        study = [
+            "<h3>The direction study, step 1: the judge's lean against the old direction</h3>",
+            (
+                "<p class=note>Three views of the tree's direction, each judged as a return "
+                "forecast, by each day's correlation with the return: the judge's lean, "
+                "P(up) − P(down) beyond the round trip; the rise and fall specialists' "
+                "P(rise) − P(fall), before the judge; and the old direction specialist's "
+                f"2·P(up) − 1. A margin counts where it reaches a t of {PROOF:g}.</p>"
+            ),
+            strip_svg(
+                {"z": k["margins"]["lean over old lean"]["z"]},
+                ("z",),
+                "the judge's lean against the old direction",
+            ),
+            views_table(k),
+            "<p class=note>Their strongest 1%, after their own cost:</p>",
+            strongest_table(k, [*VIEWS, "tree", "ruler"]),
+        ]
     alone = []
     if "tree over one tree" in k["margins"]:  # what the seeds add
         alone = [
@@ -2216,6 +2352,7 @@ def screen_section(record: dict, title: str) -> list[str]:
         strip_svg(margins, SPECS, "the tree's specialists against their rulers"),
         karne_table(margins, SPECS),
         horizon_table(margins, SPECS),
+        *study,
         *alone,
         "<h3>Does it pay? The strongest 1% of the return's forecasts, after their own cost</h3>",
         strongest_table(k, names),

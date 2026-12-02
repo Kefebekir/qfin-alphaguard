@@ -132,7 +132,20 @@ def test_the_settings():
     assert (screen.SEEDS, screen.EPOCHS, screen.DECAY) == ((1, 2, 3, 4, 5), 10, 0.1)
     assert screen.PATIENCE == 2 and screen.WAYS == ("last", "average")
     assert screen.CHECK_FROM == date(2017, 10, 1)
-    assert screen.CHOSEN_BY == ("up", "z", "size", "worst", "best", "low", "high")
+    assert screen.CHOSEN_BY == (
+        "up",
+        "z",
+        "size",
+        "worst",
+        "best",
+        "low",
+        "high",
+        "rise",
+        "fall",
+        "beyond",
+    )
+    assert screen.JUDGE_CHANCES == ("beyond_up", "beyond_down")
+    assert screen.VIEWS == ("lean", "pair lean", "old lean")
     assert len(screen.SCALES) == 200 and screen.SCALES[0] == 0.01
     assert screen.SCALES[-1] == 2.0 and 1.0 in screen.SCALES
     assert np.allclose(np.diff(screen.SCALES), 0.01)
@@ -523,8 +536,9 @@ def test_the_karne_marks_each_horizon_and_keeps_each_forecaster_s_measures(monke
     assert k["pairs"] == p["awake"].sum(axis=0).tolist()
 
 
-def karne_with(t: float, where: str) -> dict:
-    """A karne with every t at 0.5 but one: `where` names it."""
+def karne_with(t: float, where: str, views: bool = False) -> dict:
+    """A karne with every t at 0.5 but one: `where` names it; with `views`, the direction
+    study's too."""
     bands = [{"mean": 0.0, "t": 0.5, "n": 250} for _ in screen.BANDS]
 
     def at(name):
@@ -552,6 +566,12 @@ def karne_with(t: float, where: str) -> dict:
         "up": {"bands": at("tree over ruler up")},
         "size": {"bands": at("tree over ruler size")},
     }
+    if views:
+        forecasters["lean"] = {
+            "z": {"corr_bands": at("lean z")},
+            "strongest": {"bands": at("lean strongest")},
+        }
+        margins["lean over old lean"] = {"z": {"bands": at("lean over old lean")}}
     return {"forecasters": forecasters, "margins": margins}
 
 
@@ -578,6 +598,19 @@ def test_the_placebo_fails_where_a_direction_measure_reaches_three(where):
     assert screen.verdict(karne_with(-3.2, where))["passed"] is not two_sided
     assert screen.verdict(karne_with(2.99, where))["passed"]
     assert screen.verdict(karne_with(float("nan"), where))["passed"]
+
+
+@pytest.mark.parametrize("where", ["lean z", "lean strongest", "lean over old lean"])
+def test_the_placebo_also_asks_the_judge_s_lean(where):
+    assert screen.verdict(karne_with(0.5, where, views=True))["passed"]
+    found = screen.verdict(karne_with(3.0, where, views=True))
+    assert not found["passed"] and len(found["reached"]) == 1
+    two_sided = "strongest" not in where
+    assert (
+        screen.verdict(karne_with(-3.2, where, views=True))["passed"] is not two_sided
+    )
+    # four bands of the lean's correlation, its strongest 1% and its margin, beside the rest
+    assert found["checked"] == 2 * (4 + 1) * 6 + 2 * 6 + 3 * 6
 
 
 @pytest.mark.parametrize(
@@ -639,7 +672,8 @@ def epochs_of(*pairs) -> list[dict]:
     they stand, then their average."""
     return [
         {
-            way: {part: total / 7 for part in screen.CHOSEN_BY} | {"market_up": 0.7}
+            way: {part: total / len(screen.CHOSEN_BY) for part in screen.CHOSEN_BY}
+            | {"market_up": 0.7}
             for way, total in zip(screen.WAYS, pair, strict=True)
         }
         for pair in pairs
@@ -798,17 +832,24 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
             "ruler": "noise",
             "without QQQ": "close",
             "one tree": "noise",
+            "lean": "close",
+            "pair lean": "noise",
+            "old lean": "noise",
         },
     )
     screen_record = record_of(
         p,
-        ["tree", "one tree", "ruler"],
+        ["tree", "one tree", "ruler", *screen.VIEWS],
         [
             ("tree", "ruler"),
             ("tree", "base"),
             ("ruler", "base"),
             ("tree", "one tree"),
             ("one tree", "ruler"),
+            ("lean", "old lean"),
+            ("lean", "pair lean"),
+            ("lean", "ruler"),
+            ("pair lean", "old lean"),
         ],
     )
     placebo = screen_record | {"verdict": screen.verdict(screen_record["karne"])}
@@ -833,15 +874,22 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
         "chosen on the learning years' last quarter: 2 kept, the weights their average"
         in page
     )
+    assert (
+        "The direction study, step 1: the judge's lean against the old direction"
+        in page
+    )
+    assert ">the judge against the old direction<" in page
+    assert ">the judge&#x27;s lean: its correlation<" in page
+    assert "<td>pair lean</td>" in page and "<td>old lean</td>" in page  # their 1%
     assert "The chances' scales, chosen on the learning years' last quarter" in page
     assert page.count("direction (Yön): its scale") == 1 and ">0.37<" in page
     assert ">0.69301<" in page and ">0.69404<" in page and ">0.69311<" in page
     assert (
-        "epoch 2, their average|the KUTBITs&#x27; loss on the quarter 2.03000|kept"
+        "epoch 2, their average|the KUTBITs&#x27; loss on the quarter 2.90000|kept"
         in page
     )
     assert (
-        "epoch 2, as they stand|the KUTBITs&#x27; loss on the quarter 2.04400" in page
+        "epoch 2, as they stand|the KUTBITs&#x27; loss on the quarter 2.92000" in page
     )
     assert page.count("stroke-dasharray='6 4'") == 1  # the average's line, dashed
     assert page.count(">kept</text>") == 1
@@ -851,8 +899,8 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     assert "Without QQQ, 2026-12-01 11:00 UTC" in page
     assert "The placebo failed" in page
     assert "screen-2026-12-01-0900" in page and "screen-2026-12-01-1000" in page
-    # the screen's two strips, what its seeds add, and the tree without QQQ
-    assert page.count("<svg class=strip") == 4 and "KUTBIT-64, return (Getiri)" in page
+    # the screen's two strips, the judge's, what its seeds add, and the tree without QQQ
+    assert page.count("<svg class=strip") == 5 and "KUTBIT-64, return (Getiri)" in page
     assert "An ensemble of 5 seeds (1, 2, 3, 4, 5)" in page
     assert "What the seeds add: the ensemble against one tree" in page
     assert (
@@ -871,21 +919,109 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     before |= {"curve": [{"up": 0.70, "z": 0.9}], "ruler_loss": {"up": 0.69, "z": 0.89}}
     path = screen.write(only, "screen-2026-12-01-1200", before)  # a record from before
     assert "its loss on a sample of the judged days" in path.read_text()
-    unscaled = screen_record | {  # a record of #139's: one way, no scales
-        "tree": {
-            "epochs": 2,
-            "check": [e["last"] for e in screen_record["tree"]["check"]],
+    k = screen_record["karne"]
+    unscaled = (
+        screen_record
+        | {  # a record of #139's: one way, no scales, no rise and fall
+            "tree": {
+                "epochs": 2,
+                "check": [
+                    {
+                        p: v
+                        for p, v in e["last"].items()
+                        if p not in ("rise", "fall", "beyond")
+                    }
+                    for e in screen_record["tree"]["check"]
+                ],
+            },
+            "karne": k
+            | {
+                "forecasters": {
+                    n: v for n, v in k["forecasters"].items() if n not in screen.VIEWS
+                },
+                "margins": {
+                    n: v for n, v in k["margins"].items() if n not in screen.VIEW_PAIRS
+                },
+            },
         }
-    }
+    )
     path = screen.write(only, "screen-2026-12-01-1300", unscaled)
     found = path.read_text()
     assert "2 kept, the weights as they stand" in found
     assert "The chances' scales" not in found  # a record from before the scales
-    assert (
+    assert "The direction study" not in found  # nor the judge
+    assert (  # its seven parts, 0.292 each
         "epoch 2, as they stand|the KUTBITs&#x27; loss on the quarter 2.04400|kept"
         in found
     )
     assert "their average" not in found
+
+
+def test_the_views_table_counts_each_comparison_s_horizons():
+    import html
+    import re
+
+    def banded(mean):  # each band its own number, so that none can stand in for another
+        return [
+            {"mean": mean + 0.0001 * j, "t": 0.5 * j - 1.0, "n": 250}
+            for j in range(len(screen.BANDS))
+        ]
+
+    def margin(marks, t, mean):
+        return {"z": {"mark": marks, "t": t, "bands": banded(mean), "measure": "corr"}}
+
+    corr = {n: banded(0.001 * i) for i, n in enumerate(screen.VIEW_NAMES, start=1)}
+    karne = {
+        "margins": {
+            # two ahead, one neither, one behind; two horizons not measured
+            "lean over old lean": margin(
+                [1, 1, 0, -1, 0, 0], [2.5, 3.0, 0.1, -2.2, None, math.nan], 0.012
+            ),
+            "lean over pair lean": margin([0] * 6, [0.5] * 6, 0.0),
+            "pair lean over old lean": margin([-1] * 6, [-2.5] * 6, -0.01),
+            "lean over ruler": margin([1, 0, 0, 0, 0, 0], [2.1] + [1.0] * 5, 0.001),
+        },
+        "forecasters": {n: {"z": {"corr_bands": corr[n]}} for n in screen.VIEW_NAMES},
+    }
+    found = screen.views_table(karne)
+    rows = [
+        re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row)
+        for row in re.findall(r"<tr>(.*?)</tr>", found)
+    ]
+    bands = [screen.label(b) for b in screen.BANDS]
+    assert rows[0] == ["", "ahead", "neither", "behind", *bands]
+    bands_of = {
+        key: [screen.with_t(b) for b in m["z"]["bands"]]
+        for key, m in karne["margins"].items()
+    }
+    assert rows[1:5] == [
+        ["the judge against the old direction", "2", "1", "1"]
+        + bands_of["lean over old lean"],
+        ["the judge against rise and fall without it", "0", "6", "0"]
+        + bands_of["lean over pair lean"],
+        ["rise and fall against the old direction", "0", "0", "6"]
+        + bands_of["pair lean over old lean"],
+        ["the judge against the ridge&#x27;s return", "1", "5", "0"]
+        + bands_of["lean over ruler"],
+    ]
+    assert [r[0] for r in rows[5:]] == [
+        "the judge&#x27;s lean: its correlation",
+        "rise − fall: its correlation",
+        "the old direction: its correlation",
+        "the return specialist: its correlation",
+        "the ridge&#x27;s return: its correlation",
+    ]
+    # a view has no horizons to count; its correlation in each band is its own
+    assert rows[5:] == [
+        [html.escape(f"{name}: its correlation"), "", "", ""]
+        + [screen.with_t(b) for b in corr[key]]
+        for key, name in screen.VIEW_NAMES.items()
+    ]
+    # the karne's own table counts its horizons the same way
+    table = screen.karne_table(
+        {"z": karne["margins"]["lean over old lean"]["z"]}, ["z"]
+    )
+    assert "<td class=num>2</td><td class=num>1</td><td class=num>1</td>" in table
 
 
 # --- with PyTorch ---------------------------------------------------------------------------
@@ -1164,7 +1300,7 @@ class StandIn:
         self.columns = torch.randperm(971, generator=g)[:6]
         self.w = torch.rand(6, generator=g) + 0.5
 
-    def __call__(self, x):
+    def __call__(self, x, cost=None):
         import torch
 
         a = x[:, self.columns] * self.w
@@ -1332,6 +1468,84 @@ def test_a_chance_is_pulled_toward_the_rate_of_up_by_its_band_s_scale(monkeypatc
         ).all()
 
 
+def judging_stand_in(seed: int):
+    """A stand-in tree with the judge's and the pair's chances too, made by a fixed rule, and
+    a count of the forecasts it made."""
+    import torch
+
+    stand_in, made = StandIn(seed), []
+
+    def forecast(x, cost=None):
+        made.append(1)
+        out = stand_in(x)
+        # from the scalars at the inputs' end, never padding: it varies by row and horizon
+        a = torch.tanh(x[:, -11:].sum(dim=1, keepdim=True)) * torch.linspace(
+            1, -1, screen.MOST
+        )
+        out |= {"rise": torch.sigmoid(a), "fall": torch.sigmoid(-2 * a)}
+        if (
+            cost is None
+        ):  # as the tree's, a judge only where each row's round trip is given
+            return out
+        paid = torch.tanh(cost[:, None].to(a.dtype) / 10)
+        return out | {
+            "beyond_up": 0.3 + 0.2 * a - 0.1 * paid,
+            "beyond_down": 0.3 - 0.1 * a,
+        }
+
+    return forecast, made
+
+
+def test_three_views_of_the_direction_from_one_forecast_a_chunk(monkeypatch):
+    torch = pytest.importorskip("torch")
+    small(monkeypatch)
+    forecast, made = judging_stand_in(4)
+    tree_ = screen.cached(forecast)
+    views = screen.views_of(tree_)
+    assert set(views) == set(screen.VIEWS)
+    x, cost = torch.randn(9, 971), torch.full((9,), 2.0)
+    out = forecast(x, cost)
+    made.clear()
+    seen = {name: view(x, cost) for name, view in views.items()}
+    assert len(made) == 1  # three views, one forecast
+    assert torch.equal(seen["lean"]["z"], out["beyond_up"] - out["beyond_down"])
+    assert torch.equal(seen["pair lean"]["z"], out["rise"] - out["fall"])
+    assert torch.equal(seen["old lean"]["z"], 2 * out["up"] - 1)
+    assert all(set(found) == {"z"} for found in seen.values())
+    tree_(x, cost)  # the same inputs: no new forecast
+    assert len(made) == 1
+    tree_(x, torch.full((9,), 2.0))  # the same rows, another round trip: a new one
+    assert len(made) == 2
+    tree_(x.clone(), cost)  # other inputs: a new one
+    assert len(made) == 3
+    assert "beyond_up" in screen.as_logits(forecast)(x, cost)  # the round trip passes
+    assert "beyond_up" not in screen.as_logits(forecast)(x)
+
+
+def test_a_view_judged_beside_its_tree_is_judged_as_alone(monkeypatch, ruler_parts):
+    pytest.importorskip("torch")
+    small(monkeypatch)
+    judge, feed = ruler_parts["judge"], ruler_parts["judge_feed"]
+    forecast, made = judging_stand_in(5)
+    tree_ = screen.cached(forecast)
+    together = {"tree": tree_} | screen.views_of(tree_)
+    rows = screen.sample(feed.count, screen.SAMPLE)
+    cut = {name: screen.cuts(feed, rows, f) for name, f in together.items()}
+    base = {c: np.full(64, 0.5) for c in screen.CHANCES}
+    made.clear()
+    sums, _, _ = screen.judged(feed, judge[0]["day"], together, cut, base, quiet)
+    chunks = -(-feed.count // (screen.CHUNK // 2))
+    assert len(made) == chunks  # one forecast a chunk for the tree and its three views
+    lean = screen.views_of(screen.cached(judging_stand_in(5)[0]))["lean"]
+    alone, _, _ = screen.judged(
+        feed, judge[0]["day"], {"lean": lean}, {"lean": cut["lean"]}, base, quiet
+    )
+    for key, value in alone.items():
+        if key[0] == "lean":
+            np.testing.assert_array_equal(value, sums[key], err_msg=str(key))
+    assert sums[("lean", "signals")].sum() > 0
+
+
 def test_the_tree_s_chances_are_scaled_before_they_become_chances(monkeypatch):
     torch = pytest.importorskip("torch")
     import tree
@@ -1361,6 +1575,15 @@ def test_the_tree_s_chances_are_scaled_before_they_become_chances(monkeypatch):
     expected = tree.forecast(params, x, range(1, 65))
     assert set(plain) == set(expected)
     assert all(torch.equal(plain[k], expected[k]) for k in expected)
+    # given each row's round trip, the judge's chances too, as tree.forecast gives them
+    cost = 20 * torch.rand(40, generator=g)
+    judged = screen.tree_forecaster(params)(x, cost)
+    expected = tree.forecast(params, x, range(1, 65), cost)
+    assert set(judged) == set(plain) | set(screen.JUDGE_CHANCES) == set(expected)
+    assert all(torch.equal(judged[k], expected[k]) for k in expected)
+    scaled = screen.tree_forecaster(params, calibrate=calibrate)(x, cost)
+    for c in screen.JUDGE_CHANCES:  # the scales are up's and QQQ's alone
+        assert torch.equal(scaled[c], expected[c])
 
 
 def test_each_scale_s_loss_on_the_quarter_is_each_pair_s_own(monkeypatch, ruler_parts):
@@ -1591,7 +1814,9 @@ def test_learning_stops_once_the_quarter_goes_patience_epochs_without_a_new_leas
 
         def sample_losses(f, rows, forecaster):
             total = next(said)
-            return {part: total / 7 for part in screen.CHOSEN_BY} | {"market_up": 0.7}
+            return {
+                part: total / len(screen.CHOSEN_BY) for part in screen.CHOSEN_BY
+            } | {"market_up": 0.7}
 
         return sample_losses
 
@@ -1724,8 +1949,15 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
         "ruler over base",
         "tree over one tree",
         "one tree over ruler",
+        "lean over old lean",
+        "lean over pair lean",
+        "lean over ruler",
+        "pair lean over old lean",
     }
-    assert set(k["forecasters"]) == {"tree", "one tree", "ruler"}
+    assert set(k["forecasters"]) == {"tree", "one tree", "ruler", *screen.VIEWS}
+    assert set(k["margins"]["lean over old lean"]) == {"z"}  # a view is only a return
+    assert set(record["judged_loss"]["tree"]) >= {"rise", "fall", "beyond"}
+    assert "beyond" not in record["judged_loss"]["ruler"]
     assert np.isfinite(
         k["margins"]["tree over ruler"]["z"]["mean"][:59]
     ).all()  # 2+ a day
@@ -1750,7 +1982,7 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
     }
     assert record["gpu_peak_gb"] is None  # on the CPU
     found = screen.verdict(k)
-    assert found["checked"] == 2 * (4 + 1) * 4 + 2 * 4
+    assert found["checked"] == 2 * (4 + 1) * 4 + 2 * 4 + 3 * 4  # the lean's too
     record |= {
         "run_utc": "2026-12-01 10:00",
         "code": screen.fingerprint(),
