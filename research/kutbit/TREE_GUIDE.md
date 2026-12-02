@@ -144,6 +144,29 @@ Tests: `-k step4`. A new tree forecasts nothing: a chance of one half, a `z` of 
 log 2 and a range of ±log 2. A small tree matches the formulas worked by hand in numpy, a
 horizon at a time. With `gain`, `shift` and `read` at zero, every horizon forecasts the same.
 
+### Rise, fall, the moderator and the judge (`rise_and_fall`, `judged`)
+
+Step 1 of the direction study (2 December 2026, Efe's design) splits the direction in two
+specialists who talk, with a judge above them. The old direction specialist stays beside them as
+their ruler.
+
+- **The rise specialist** forecasts whether the hedged move to minute h, in bps, will be above
+  the row's own round trip; **the fall specialist**, whether it will be below minus it. A move
+  that pays neither way is flat. Each has its own hidden layer over the state, as a specialist
+  does.
+- **The moderator** reads the state and sets, at each row and horizon, how much each of the two
+  hears the other's hidden layer: rise's layer becomes (1 − a)·rise + a·fall, and fall's
+  (1 − b)·fall + b·rise, with a and b sigmoids. At first both are about 12% (a bias of −2), so
+  each starts mostly on its own. This is a cross-stitch (Misra et al. 2016) whose mixing the
+  situation decides.
+- **The judge** reads the two specialists' logits and the row's round trip, as log(1 + bps), in
+  a small layer of 8 that each horizon's identity shifts. It gives the log-odds of up and of
+  down against flat, so the three chances add up to one.
+- The specialists never see the round trip; the judge does, and it is what pays or not. Without
+  the round trips (`cost`), `forward` gives no judge.
+- The new parts are drawn after the rest of the tree, so a seed draws the old parts as before:
+  6,710 numbers more, 344,769 in all.
+
 ## Step 5: the loss (`softplus`, `cross_entropy`, `pinball`, `loss`)
 
 Each target's loss is averaged over the pairs of a row and a horizon whose KUTBIT is awake:
@@ -153,6 +176,8 @@ Each target's loss is averaged over the pairs of a row and a horizon whose KUTBI
 | `up`, `market_up` | cross-entropy, softplus(l) − l·y | the true chance: it is calibrated |
 | `z`, `size`, `worst`, `best`, `market_move`, `market_size`, `market_worst` | square error | the expected value |
 | `low`, `high` | pinball at 0.1 and 0.9, against `z` | `z`'s 10% and 90% |
+| `rise`, `fall` | cross-entropy, against the rise and the fall targets | the true chances |
+| `beyond` (the judge) | three-way cross-entropy, log(1 + e^up + e^down) less the log-odds of what came | the true chances of up, flat and down |
 
 - **Pinball.** For a miss of the target less the forecast, the loss is q × miss when the target
   is above and (q − 1) × miss when it is below. At q = 0.1, a target below the forecast costs
@@ -169,7 +194,9 @@ Each target's loss is averaged over the pairs of a row and a horizon whose KUTBI
   cross-entropy uses the same softplus, so its slope at a logit of zero is ½ − y. Tests check
   both, and a planted bug of that kind is caught.
 - PyTorch's derivatives of the whole loss are checked against small differences, on a small tree
-  in double precision.
+  in double precision, the judge and the moderator included.
+- The rise, fall and judge parts are left out where their outputs are missing, as for the
+  screen's ridge ruler, which forecasts none of them.
 
 Tests: `-k step5`.
 

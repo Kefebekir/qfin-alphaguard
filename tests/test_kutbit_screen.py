@@ -1269,7 +1269,17 @@ def test_the_tree_without_qqq_loses_only_qqq_s_moves(monkeypatch, ruler_parts):
     }
     seen = screen.tree_forecaster(params, blind=True)(x)
     wanted = tree.forecast(params, y, range(1, 65))
-    assert set(seen) == {"z", "up", "size", "worst", "best", "low", "high"}
+    assert set(seen) == {
+        "z",
+        "up",
+        "rise",
+        "fall",
+        "size",
+        "worst",
+        "best",
+        "low",
+        "high",
+    }
     assert all(torch.equal(seen[k], wanted[k]) for k in seen)
     assert not torch.equal(
         x[:, list(screen.QQQ_COLUMNS)], y[:, list(screen.QQQ_COLUMNS)]
@@ -1608,6 +1618,7 @@ def test_screen_and_tree_agree_on_the_market_s_columns():
     import tree
 
     assert screen.MARKET_COLUMNS == tree.MARKET_COLUMNS and screen.INPUTS == tree.INPUTS
+    assert screen.PAIR == tree.PAIR
     assert screen.QUANTILES == tree.QUANTILES and screen.MOST == tree.MOST
 
 

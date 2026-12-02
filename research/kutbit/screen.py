@@ -103,6 +103,8 @@ STOCK = ("z", "up", "size", "worst", "best")  # the ruler's ridges on all the in
 MARKET = ("market_move", "market_up", "market_size", "market_worst")
 VALUES = ("z", "size", "worst", "best", "market_move", "market_size", "market_worst")
 CHANCES = ("up", "market_up")
+# the rise and fall specialists' chances (tree.PAIR); the screen judges them from the next step
+PAIR = ("rise", "fall")
 # the parts of tree.loss the horizon KUTBITs answer for: they choose the tree's epochs, while
 # the market expert's are for information
 CHOSEN_BY = ("up", "z", "size", "worst", "best", "low", "high")
@@ -568,7 +570,7 @@ def tree_forecaster(params, blind: bool = False, calibrate=None):
             out = forward_of(members, x, hs)
             if calibrate is not None:
                 out = calibrate(out)
-        out = out | {c: torch.sigmoid(out[c]) for c in CHANCES}
+        out = out | {c: torch.sigmoid(out[c]) for c in CHANCES + PAIR}
         if blind:
             out = {k: v for k, v in out.items() if not k.startswith("market_")}
         return out
