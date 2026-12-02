@@ -177,9 +177,17 @@ week alongside university.
     and the direction was ahead at 176 horizons. But the return fell back from 16 minutes on
     (ahead at 192 horizons), and the strongest 1% lost about 2.2 bps a signal after their cost
     at 16-60 minutes. The ensemble forecast the return less well there than its first member
-    alone, so `research/kutbit/members.py` now judges each member alone before anything is
-    chosen; then the initiative, the commanders and the top KUTBIT, before any rules are
-    written. `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or
+    alone, so `research/kutbit/members.py` judged each member alone: the first seed was the
+    best of the five in every band, so its lead was luck, and the ensemble is the fairer
+    picture. The direction still does not pay: right 51.6% of the time in its surest fifth,
+    where a round trip needs 57-64% at 30-120 minutes. Efe chose to mend it with learning
+    alone, no new input, in four steps (the direction study in `TECHNIQUES.md`). The first, his
+    design, is written (#145): a rise and a fall specialist that count only moves beyond the
+    round trip, a moderator that sets how much they hear each other, and a judge above them
+    that reads both and the round trip; 344,769 numbers. The screen now judges the judge's lean
+    against the old direction and the ridge, and its next run shows whether the judge forecasts
+    the return better. Then the initiative, the commanders and the top KUTBIT, before any rules
+    are written. `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or
     not, and why. The bank of real paths and the simulator wait for a forecast that pays its
     own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
