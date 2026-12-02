@@ -4,6 +4,9 @@ The tree (the architecture page of 30 November 2026) has a horizon KUTBIT for ea
 up to the close, each with six specialists, and a market expert for QQQ. At a row and a horizon
 h they learn, in usual moves so that a minute and a whole afternoon are alike:
 - the direction specialist: `up`, 1 where the hedged move to minute h is above zero;
+- the rise and fall specialists (step 1 of the direction study, 2 December 2026): `rise`, 1 where
+  the hedged move to minute h, in bps, is above the row's own round trip, and `fall`, 1 where it
+  is below minus that round trip. Neither is 1 where the move does not pay its cost: it is flat;
 - the return specialist: `z`, the hedged move over the usual move of the minutes held, clipped at
   ±5 (the skill test's target);
 - the size specialist: `size`, |z|;
@@ -39,6 +42,8 @@ CLIP = skill.CLIP_TARGET  # ±5 usual moves
 NAMES = (
     "awake",
     "up",
+    "rise",
+    "fall",
     "z",
     "size",
     "worst",
@@ -68,14 +73,18 @@ def market_unit(curve: dict, rows: np.ndarray) -> float:
     return float((curve["qc"][rows] / curve["qo"][rows] - 1).std())
 
 
-def tree_targets(curve: dict, rows: np.ndarray, horizons, unit: float) -> dict:
+def tree_targets(
+    curve: dict, rows: np.ndarray, horizons, unit: float, cost: np.ndarray
+) -> dict:
     """Every target of `rows` at each of `horizons`, and what is CARRIED beside them, [rows,
-    horizons], as float64."""
+    horizons], as float64. `cost` holds each of the curve's rows' round trip in bps; it is
+    read as TreeRows keeps it, in float32."""
     horizons = tuple(int(h) for h in horizons)
     if min(horizons) < 1:
         raise ValueError("a horizon is at least one minute")
     paths = curve_data.curve_paths(curve, rows, horizons)
     left = curve["left"][rows].astype(np.int64)
+    paid = np.asarray(cost, dtype=np.float32)[rows].astype(np.float64)
     out = {name: np.empty((len(rows), len(horizons))) for name in NAMES + CARRIED}
     for col, h in enumerate(horizons):
         mine = curve_data.curve_targets(curve, rows, h)
@@ -85,6 +94,8 @@ def tree_targets(curve: dict, rows: np.ndarray, horizons, unit: float) -> dict:
         move = np.clip(market / usual, -CLIP, CLIP)
         out["awake"][:, col] = ~mine["cut"]
         out["up"][:, col] = mine["apart"] > 0
+        out["rise"][:, col] = mine["apart"] * 1e4 > paid
+        out["fall"][:, col] = mine["apart"] * 1e4 < -paid
         out["apart"][:, col] = mine["apart"]
         out["z"][:, col] = mine["z"]
         out["size"][:, col] = np.abs(mine["z"])
@@ -174,9 +185,12 @@ class TreeRows:
         best = extreme(hedged, -inf, torch.cummax)
         market_worst = extreme(p["qlo"][at], inf, torch.cummin) / qo - 1
         awake = (h[None, :] - 1) <= left[:, None]
+        paid = self.cost[index].double()[:, None]
         return {
             "awake": awake.to(torch.float64),
             "up": (apart > 0).to(torch.float64),
+            "rise": (apart * 1e4 > paid).to(torch.float64),
+            "fall": (apart * 1e4 < -paid).to(torch.float64),
             "z": z,
             "size": z.abs(),
             "worst": torch.clamp(worst / scale, -CLIP, CLIP),

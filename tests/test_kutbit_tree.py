@@ -320,7 +320,9 @@ def by_hand(params: dict, x: torch.Tensor, horizons) -> dict:
 def test_step4_a_new_tree_forecasts_nothing():
     x = torch.randn(50, 971)
     out = tree.forward(drawn(5), x, [1, 2, 30, 275, 389])
-    assert set(out) == FORECASTS == (set(td.NAMES) - {"awake"}) | {"low", "high"}
+    # rise and fall: targets the rise and fall specialists of the next step learn
+    learned = set(td.NAMES) - {"awake", "rise", "fall"}
+    assert set(out) == FORECASTS == learned | {"low", "high"}
     half = torch.log(torch.tensor(2.0))  # softplus(0)
     wanted = dict.fromkeys(FORECASTS, 0.0) | {
         "size": half,

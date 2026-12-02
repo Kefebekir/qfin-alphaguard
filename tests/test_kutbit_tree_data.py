@@ -54,8 +54,9 @@ def sessions_of(seed: int, lengths=(40, 7, 25)):
     return pairs, curve
 
 
-def by_hand(own, market, t: int, h: int, unit: float) -> dict:
-    """A row's targets at one horizon, reckoned from the sessions themselves."""
+def by_hand(own, market, t: int, h: int, unit: float, paid: float) -> dict:
+    """A row's targets at one horizon, reckoned from the sessions themselves; `paid` is its
+    round trip in bps."""
     n = len(own.open)
     stop = min(t + h, n - 1)
     entry, q_entry = own.open[t + 1], market.open[t + 1]
@@ -73,6 +74,8 @@ def by_hand(own, market, t: int, h: int, unit: float) -> dict:
     return {
         "awake": float(t + h <= n - 1),
         "up": float(theirs["apart"][t] > 0),
+        "rise": float(theirs["apart"][t] * 1e4 > paid),
+        "fall": float(theirs["apart"][t] * 1e4 < -paid),
         "z": z,
         "size": abs(z),
         "worst": float(np.clip(hedged.min() / scale, -clip, clip)),
@@ -94,13 +97,16 @@ def test_every_target_is_reckoned_from_the_sessions_themselves():
     pairs, curve = sessions_of(1)
     unit = td.market_unit(curve, np.arange(len(curve["o"])))
     rows = np.arange(len(curve["o"]))
-    found = td.tree_targets(curve, rows, HORIZONS, unit)
+    # round trips a bit below and above the moves' usual sizes, so every label is met
+    cost = np.random.default_rng(5).uniform(0.0, 40.0, len(rows))
+    found = td.tree_targets(curve, rows, HORIZONS, unit, cost)
     assert set(found) == set(td.NAMES) | {"apart"}
     start = 0
     for own, market in pairs:
         for t in range(len(own.open) - 1):
+            paid = float(np.float32(cost[start + t]))
             for col, h in enumerate(HORIZONS):
-                want = by_hand(own, market, t, h, unit)
+                want = by_hand(own, market, t, h, unit, paid)
                 for name in td.NAMES + td.CARRIED:
                     assert found[name][start + t, col] == want[name], (name, t, h)
         start += len(own.open) - 1
@@ -119,7 +125,8 @@ def test_the_market_unit_is_the_spread_of_qqq_s_one_minute_moves():
 def test_targets_are_bounded_and_asleep_past_the_close():
     _, curve = sessions_of(3)
     rows = np.arange(len(curve["o"]))
-    found = td.tree_targets(curve, rows, HORIZONS, 1e-3)
+    cost = np.full(len(rows), 8.0)
+    found = td.tree_targets(curve, rows, HORIZONS, 1e-3, cost)
     for name in ("z", "worst", "best", "market_move", "market_worst"):
         assert np.abs(found[name]).max() <= skill.CLIP_TARGET
     assert np.array_equal(found["size"], np.abs(found["z"]))
@@ -130,8 +137,15 @@ def test_targets_are_bounded_and_asleep_past_the_close():
         )
     assert (found["worst"] <= found["z"] + 1e-12).all()
     assert (found["z"] <= found["best"] + 1e-12).all()
+    # a move that pays its cost rises or falls, never both; one that does not is flat
+    rise, fall, up = found["rise"] > 0, found["fall"] > 0, found["up"] > 0
+    assert not (rise & fall).any()
+    assert (up[rise]).all() and (~up[fall]).all()
+    pays = np.abs(found["apart"]) * 1e4 > 8.0
+    assert np.array_equal(rise | fall, pays)
+    assert rise.any() and fall.any() and (~pays).any()
     with pytest.raises(ValueError, match="at least one minute"):
-        td.tree_targets(curve, rows, (0, 3), 1e-3)
+        td.tree_targets(curve, rows, (0, 3), 1e-3, cost)
 
 
 def test_load_gives_the_rows_their_curve_and_their_costs(tmp_path, monkeypatch):
@@ -141,7 +155,7 @@ def test_load_gives_the_rows_their_curve_and_their_costs(tmp_path, monkeypatch):
     assert len(curve["o"]) == len(net["day"]) == len(cost)
     assert np.isfinite(cost).all() and (cost > 0).all()
     rows = np.arange(len(net["day"]))
-    z = td.tree_targets(curve, rows, (15,), 1e-3)["z"][:, 0]
+    z = td.tree_targets(curve, rows, (15,), 1e-3, np.ones(len(curve["o"])))["z"][:, 0]
     assert np.array_equal(z, net["z"][:, 2])  # the network's own target at 15 minutes
     honest = td.curve_data.load
     monkeypatch.setattr(
@@ -187,7 +201,10 @@ def test_a_batch_s_targets_are_tree_targets_bit_for_bit():
     unit = td.market_unit(curve, np.arange(len(curve["o"])))
     cost = np.linspace(1.0, 3.0, len(curve["o"]))
     rows = np.array([0, 3, 38, 39, 40, 45, 46, 50, len(curve["o"]) - 1])
-    want = td.tree_targets(curve, rows, HORIZONS, unit)
+    want = td.tree_targets(curve, rows, HORIZONS, unit, cost)
+    assert (
+        want["rise"].any() and want["fall"].any()
+    )  # both met, so the check means something
     for device in devices():
         mean, scale = np.zeros(971), np.ones(971)
         feed = td.TreeRows(net, curve, mean, scale, cost, unit, device)
