@@ -50,12 +50,53 @@ here. At the end of each step, this list says what comes next.
 | Temperature scaling, toward the learning rows' rate of up | calibration | #141. On the third screen the direction's Brier score was no longer worse than the rate of up's in any band (t +2.6 to −1.8, against −4.2 to −2.8 before), and its chances' largest gap from what came fell to 0.013-0.043. | Guo et al., ICML 2017 (arXiv:1706.04599) |
 | An average of the weights (EMA), and patience | specialists | #142. The quarter chose the average, and the patience stopped learning after three epochs, so the smoke put a screen of one tree at 20 minutes, not 36. On 2018 the first seed's averaged weights forecast the return less well at 16-60 minutes than its weights as they stood (a correlation of about 0.015 against 0.018). | Morales-Brotons et al. 2024 (arXiv:2411.18704); Izmailov et al., UAI 2018 (arXiv:1803.05407) |
 | A seed ensemble of five | specialists | #143. Against its first member alone, the ensemble raised the direction's correlation (t 2.0 to 7.4 at 1-120 minutes), the risk specialists and QQQ's direction. At 31 minutes and beyond it lowered the return's (t −2.0 to −2.1); `members.py` takes it apart to see why. A screen takes 71 minutes. | Lakshminarayanan et al., NeurIPS 2017 (arXiv:1612.01474); Gu, Kelly, Xiu 2020 |
+| Each member of the ensemble judged alone on 2018 (`members.py`, a diagnostic, nothing learned) | specialists | #144. The first seed was the best of the five in the return's correlation in every band, and the ensemble beat the members' mean in every band. So the first seed was lucky, and the ensemble is the fairer picture. | Lakshminarayanan et al. 2017 |
 
-## Now
+## Now: the direction study (2 December 2026)
 
-| What | Why |
-|---|---|
-| Each member of the ensemble judged alone on 2018 (`members.py`, a diagnostic, nothing learned) | If the first seed is the best of the five at the long horizons, the ensemble is the fairer picture and step 3 comes next. If most members beat the ensemble there, the way of the weights is chosen per band on the quarter, by the return's correlation. |
+The direction specialist is right 51.6% of the time in its surest fifth on 2018. Paying a round
+trip needs 57-64% at 30-120 minutes. Efe asked to mend it with learning alone, no new input.
+Four causes were found: a label that is mostly coin flips, a loss blind to money, an eye shaped by
+easier tasks, and one head with one view.
+
+| Step | What | Why | Source |
+|---|---|---|---|
+| 1, now | Rise and fall specialists, a moderator and a judge (Efe's design) | Rise: the move pays its round trip upward; fall: downward; flat: neither. The coin flips leave the labels. The moderator sets, at each row and horizon, how much the two hear each other (a cross-stitch). The judge reads both and the round trip and gives the chances of up, flat and down. The old direction specialist stays as their ruler. | FI-2010 (Ntakaris et al. 2018), DeepLOB (Zhang et al. 2019), LOBCAST (Prata et al. 2024); Rifkin and Klautau 2004; cross-stitch (Misra et al. 2016), sluice (Ruder et al. 2019); CORAL (Cao et al. 2020) |
+| 2 | Small view experts inside rise and fall, with a router | Each sees a different part of the same inputs: the last 5 minutes, the last 30, the 120-minute shape, against QQQ, linear. Moved here from "not now" with this reason: Efe asked for small experts with different analyses, and the evidence for routed experts on stocks is now in hand. | TRA (Lin et al. 2021: IC 0.053 to 0.059), AlphaMix 2022, MIGA 2024, Pathformer 2024, PLE (Tang et al. 2020); Shazeer et al. 2017 (load balancing); Ho 1998 (random subspaces) |
+| 3 | Losses robust to noisy labels | If step 1 helps, on top of it. | GCE (Zhang and Sabuncu 2018), symmetric cross-entropy (Wang et al. 2019), normalized losses (Ma et al. 2020) |
+| 4 | The judge out of sample: the initiative | It learns its trust and its cost threshold on days the specialists never learned (2016 trees forecast 2017, the judge learns 2017, judged on 2018), and trades or waits. | MoE credit (Jacobs et al. 1991), Dempster-Shafer views (Han et al. 2021), evidential learning (Sensoy et al. 2018), learning to defer (Mozannar and Sontag 2020), extremizing (Baron et al. 2014), weather BMA (Raftery et al. 2005), competing accumulators (Usher and McClelland 2001), cue integration (Ernst and Banks 2002) |
+| In reserve | A loss weighted by the move's size; learning to rank; a Sharpe loss | The beyond-cost labels of step 1 do the weighted loss's work; ranking needs batches grouped by minute; the Sharpe loss belongs to the initiative. | Guo and Qiu 2025; Poh et al. 2020; Lim, Zohren and Roberts 2019 |
+
+## The broad sweep (2 December 2026): for the commanders and beyond
+
+Techniques from any field, not in the surveys before, each placed where it could live.
+
+| Technique | Where | What it would do | Source |
+|---|---|---|---|
+| Shrinking learned weights toward equal | commanders | The forecast combination puzzle: estimated weights often lose to the plain average, from estimation error. | Smith and Wallis 2009; Claeskens et al. 2016 |
+| Perceiver latents | commanders | Six commanders as six learned vectors: each listens to its band by cross-attention, then all see each other by self-attention. | Jaegle et al. 2021 |
+| Routing by agreement | commanders | KUTBITs vote; the commander listens more to the votes that agree with the forming consensus, with nothing learned. | Sabour, Frosst and Hinton 2017 |
+| Slot attention | commanders | Commanders compete for horizons instead of fixed bands. | Locatello et al. 2020 |
+| Pooling by attention | commanders | A commander's one offer pooled from its band by attention. | Lee et al. 2019 (Set Transformer) |
+| Targeted multi-agent communication | commanders, version B | Messages carry whom they are for; several rounds before acting; who said what to whom can be read. | Das et al. 2019 (TarMAC) |
+| A learned Kalman gain | commanders | Keeps a commander's offer steady from minute to minute. | Revach et al. 2022 (KalmanNet) |
+| Analog memory | commanders | Looks up the past moments most like now and what followed. | Delle Monache et al. 2013; Ramsauer et al. 2020 (modern Hopfield) |
+| Online changepoints | commanders | Notices that the regime changed, to reset trust; with fixed share. | Adams and MacKay 2007 |
+| An information bottleneck | specialists to commanders | Keeps each KUTBIT's idea vector narrow, so noise is not passed up. | Alemi et al. 2017 |
+| Adaptive computation | specialists | Thinks longer on hard rows; how long is itself a confidence. | Graves 2016; Banino et al. 2021 |
+| Monotonic value mixing | top KUTBIT | The top's choice never runs against the commanders' best offers. | Rashid et al. 2018 (QMIX) |
+| Deep optimal stopping | top KUTBIT | When to leave an open trade. | Becker, Cheridito and Jentzen 2019 |
+| Competing-risk survival | top KUTBIT | Which barrier comes first, target or stop, and when. | Lee et al. 2018 (DeepHit) |
+| A threshold with a risk guarantee | top KUTBIT | The trade threshold chosen so the losing-trade rate stays under a bound. | Angelopoulos et al. 2021 (Learn then Test) |
+| Gumbel-softmax; differentiable sorting | top KUTBIT | Trade-or-wait and the choice of the strongest signals learned end to end. | Jang et al. 2017; Blondel et al. 2020 |
+| The model confidence set | process | The 2019 choice among variants without mistaking the lucky one for the best. | Hansen, Lunde and Nason 2011 |
+| Concept bottlenecks; neural additive models; symbolic distillation | process | Ideas as named concepts, each input's part readable, a commander turned into a formula: explainable in an interview. | Koh et al. 2020; Agarwal et al. 2021; Cranmer 2023 (PySR) |
+| Quality-diversity | process | A map of different good KUTBITs instead of one best; every trial counted. | Mouret and Clune 2015 (MAP-Elites) |
+| Path signatures; topological data analysis; reservoir computing | views | Other analyses of the same window: lead and lag with QQQ, the shape of the return cloud, a cheap random recurrent expert. | Kidger et al. 2019; Gidea and Katz 2018; Pathak et al. 2018 |
+| Quantization-aware training | FPGA | The trees trained at low precision for the FPGA, with nanosecond inference (hls4ml). | Nature Machine Intelligence 2021 (arXiv:2006.10159) |
+
+All of this was read from the papers' abstracts. Each technique's full text is read before it is
+tried, and each try is counted.
 
 ## Step 3: as each level is built
 
@@ -104,7 +145,7 @@ remains.
 
 | Technique | Why not now | Source |
 |---|---|---|
-| New architectures: Mamba, PatchTST, KAN, sparse mixtures of experts, hypernetworks, ResNet and FT-Transformer for tables, TabPFN, TimesFM and Chronos | On noisy returns a shallow network wins, and the ridge is hard to beat. | arXiv:2312.00752, 2211.14730, 2404.19756, 1701.06538, 1609.09106, 2106.11959, 2310.10688; TabPFN, Nature 637 (2025) |
+| New architectures: Mamba, PatchTST, KAN, hypernetworks, ResNet and FT-Transformer for tables, TabPFN, TimesFM and Chronos (routed experts moved to the direction study, step 2) | On noisy returns a shallow network wins, and the ridge is hard to beat. | arXiv:2312.00752, 2211.14730, 2404.19756, 1701.06538, 1609.09106, 2106.11959, 2310.10688; TabPFN, Nature 637 (2025) |
 | Loss weighting: GradNorm, PCGrad, uncertainty weighting | Equal weights, well tuned, are usually as good. | Xin et al. 2022 (arXiv:2209.11379); Kendall et al. 2018 (arXiv:1705.07115) |
 | Gradient-boosted trees (LightGBM) | Dropped with the "everything from scratch" decision of 16 November. Our own boosting would be a variant of its own. | Grinsztajn et al., NeurIPS 2022 (arXiv:2207.08815) |
 | Mixtures of experts gated by regime | The evidence in finance is thin. | Vallarino 2025 (arXiv:2508.02686) |

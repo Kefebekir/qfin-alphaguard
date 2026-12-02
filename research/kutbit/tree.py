@@ -19,8 +19,13 @@ step by step.
 - The market expert is a smaller KUTBIT of the same build that sees only QQQ's columns: QQQ's
   move in each minute of the window, the time of day, the minutes left and the VIX. Its four
   specialists forecast QQQ's direction, move, size and worst moment.
+- Beside the direction specialist, a rise and a fall specialist (step 1 of the direction study,
+  2 December 2026) forecast whether the move will pay its own round trip upward or downward.
+  They are not independent: a moderator sets, at each row and horizon, how much each hears the
+  other's hidden layer (a cross-stitch). Above them a judge reads both and the row's round trip
+  and gives the chances of up, flat and down, which add up to one.
 - Every output starts at zero, so a new tree forecasts nothing: a chance of up of one half, a
-  `z` of zero.
+  `z` of zero; chances of a rise and a fall of one half, and the judge's thirds.
 - Each target is learned only where its KUTBIT is awake, with a minute h before the close: the
   chances by the cross-entropy, the values by the square error and the range by the pinball
   loss, all written here, as Adam is.
@@ -52,6 +57,11 @@ STATE = 64  # its second layer, which each horizon reads in its own way
 IDENTITY = 32  # a horizon's identity
 LINE = 32  # the straight path
 SPECIAL = 32  # each specialist's own hidden layer
+JUDGE = (
+    8  # the judge's hidden layer, over the rise and fall specialists and the round trip
+)
+# the moderator's bias at first: each of rise and fall hears the other at about 12%
+SHARE_START = -2.0
 # and of the market expert's, a smaller KUTBIT of the same build
 MARKET_EYE = 64
 MARKET_STATE = 32
@@ -79,6 +89,8 @@ MARKET_SPECIALISTS = {
     "size": ("market_size",),
     "worst": ("market_worst",),
 }
+# the rise and fall specialists: whether the move pays its own round trip upward, or downward
+PAIR = ("rise", "fall")
 
 
 def widths(who: str) -> tuple[int, int, int, int, int]:
@@ -139,6 +151,25 @@ def init(generator, device) -> dict:
                 f"{who}.{name}.out_bias": zeros(n),
                 f"{who}.{name}.read": zeros(identity, n * line),
             }
+    # drawn last, so that a seed draws the rest of the tree as it always did
+    eye, state, identity, line, special = widths("kutbit")
+    for name in PAIR:
+        params |= {
+            f"kutbit.{name}.hidden": drawn(state, special, 2),
+            f"kutbit.{name}.hidden_bias": zeros(special),
+            f"kutbit.{name}.out": zeros(special, 1),
+            f"kutbit.{name}.out_bias": zeros(1),
+            f"kutbit.{name}.read": zeros(identity, line),
+        }
+    params |= {
+        "kutbit.moderator": zeros(state, 2),
+        "kutbit.moderator_bias": torch.full((2,), SHARE_START, device=device),
+        "kutbit.judge.hidden": drawn(3, JUDGE, 2),
+        "kutbit.judge.hidden_bias": zeros(JUDGE),
+        "kutbit.judge.read": zeros(identity, JUDGE),
+        "kutbit.judge.out": zeros(JUDGE, 2),
+        "kutbit.judge.out_bias": zeros(2),
+    }
     return {name: p.requires_grad_() for name, p in params.items()}
 
 
@@ -193,10 +224,55 @@ def specialist(params: dict, name: str, state, straight, u, n: int) -> torch.Ten
     return bent + torch.einsum("rl,hnl->rhn", straight, reads)
 
 
-def forward(params: dict, x: torch.Tensor, horizons) -> dict:
+def rise_and_fall(params: dict, state, straight, u) -> dict:
+    """The rise and fall specialists' logits at each row and horizon, [rows, horizons] each.
+    Each has its own hidden layer over the state; the moderator, from the state, sets how much
+    each hears the other's (a sigmoid apiece); each then reads its mixed layer and the straight
+    path, as a specialist does."""
+    hidden = {
+        name: torch.relu(
+            state @ params[f"kutbit.{name}.hidden"]
+            + params[f"kutbit.{name}.hidden_bias"]
+        )
+        for name in PAIR
+    }
+    share = torch.sigmoid(
+        state @ params["kutbit.moderator"] + params["kutbit.moderator_bias"]
+    )  # [rows, horizons, 2]: how much rise hears fall, and fall rise
+    heard = {
+        "rise": (1 - share[..., :1]) * hidden["rise"] + share[..., :1] * hidden["fall"],
+        "fall": (1 - share[..., 1:]) * hidden["fall"] + share[..., 1:] * hidden["rise"],
+    }
+    out = {}
+    for name in PAIR:
+        s = f"kutbit.{name}"
+        bent = heard[name] @ params[f"{s}.out"] + params[f"{s}.out_bias"]
+        reads = (u @ params[f"{s}.read"]).reshape(len(u), 1, -1)  # [horizons, 1, line]
+        out[name] = (bent + torch.einsum("rl,hnl->rhn", straight, reads))[:, :, 0]
+    return out
+
+
+def judged(params: dict, rise, fall, cost, u) -> tuple:
+    """The judge's log-odds of up and of down against flat, [rows, horizons] each: a small
+    layer over the rise and fall specialists' logits and the row's round trip, as log(1 + bps),
+    shifted by each horizon's identity."""
+    paid = torch.log1p(cost.to(rise.dtype))[:, None].expand_as(rise)
+    seen = torch.stack([rise, fall, paid], dim=-1)  # [rows, horizons, 3]
+    hidden = torch.relu(
+        seen @ params["kutbit.judge.hidden"]
+        + params["kutbit.judge.hidden_bias"]
+        + (u @ params["kutbit.judge.read"])[None]
+    )
+    found = hidden @ params["kutbit.judge.out"] + params["kutbit.judge.out_bias"]
+    return found[..., 0], found[..., 1]
+
+
+def forward(params: dict, x: torch.Tensor, horizons, cost=None) -> dict:
     """Every forecast at each row of `x` [rows, 971] and each of `horizons`, [rows, horizons]
-    apiece: `up` and `market_up` as logits, `size` and `market_size` through a softplus, and the
-    range as `low` and `high`, its 10% and 90%."""
+    apiece: `up`, `market_up`, `rise` and `fall` as logits, `size` and `market_size` through a
+    softplus, and the range as `low` and `high`, its 10% and 90%. Given each row's round trip
+    `cost` [rows] in bps, also the judge's `beyond_up` and `beyond_down`, the log-odds of up
+    and of down against flat."""
     horizons = torch.as_tensor(horizons).reshape(-1).tolist()
     if min(horizons) < 1:
         raise ValueError("a horizon is at least one minute")
@@ -212,6 +288,12 @@ def forward(params: dict, x: torch.Tensor, horizons) -> dict:
             )
             for i, output in enumerate(outputs):
                 raw[output] = found[:, :, i]
+        if who == "kutbit":
+            raw |= rise_and_fall(params, state, straight, u)
+            if cost is not None:
+                raw["beyond_up"], raw["beyond_down"] = judged(
+                    params, raw["rise"], raw["fall"], cost, u
+                )
     center, half = raw.pop("center"), softplus(raw.pop("width"))
     return raw | {
         "size": softplus(raw["size"]),
@@ -236,6 +318,16 @@ def cross_entropy(logit: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     """The cross-entropy of a chance given as a logit l, against y of 0 or 1:
     −y·log σ(l) − (1 − y)·log(1 − σ(l)), which is softplus(l) − l·y."""
     return softplus(logit) - logit * y
+
+
+def three_way(up, down, rise, fall) -> torch.Tensor:
+    """The cross-entropy of the judge's three chances, given as the log-odds of up and of down
+    against flat, for a move that rose (rise 1), fell (fall 1) or did neither:
+    log(1 + e^up + e^down) less the log-odds of what came."""
+    flat = torch.zeros_like(up)
+    return (
+        torch.logsumexp(torch.stack([up, flat, down]), dim=0) - up * rise - down * fall
+    )
 
 
 def pinball(miss: torch.Tensor, quantile: float) -> torch.Tensor:
@@ -275,6 +367,15 @@ def loss(out: dict, targets: dict) -> tuple:
         "market_size": square("market_size"),
         "market_worst": square("market_worst"),
     }
+    for name in PAIR:  # the ruler of the screen forecasts no rise and no fall
+        if name in out:
+            parts[name] = mean(cross_entropy(out[name], target(name)))
+    if "beyond_up" in out:
+        parts["beyond"] = mean(
+            three_way(
+                out["beyond_up"], out["beyond_down"], target("rise"), target("fall")
+            )
+        )
     return sum(parts.values()), parts
 
 
@@ -372,8 +473,8 @@ def learning(feed, decay: float, seed: int):
         order = torch.randperm(feed.count, generator=generator, device=feed.device)
         for start in range(0, feed.count, BATCH):
             horizons = drawn_horizons(generator, feed.device)
-            x, targets, _ = feed.batch(order[start : start + BATCH], horizons)
-            total, _ = loss(forward(params, x, horizons), targets)
+            x, targets, cost = feed.batch(order[start : start + BATCH], horizons)
+            total, _ = loss(forward(params, x, horizons, cost), targets)
             total.backward()
             step(params, memory, decay)
             averaged_step(params, average)
@@ -395,12 +496,19 @@ def learn(feed, decay: float, seed: int, epochs: int, after_epoch) -> dict:
 # --- step 8: the forecast, once learned -----------------------------------------------------
 
 
-def forecast(params: dict, x: torch.Tensor, horizons) -> dict:
+def forecast(params: dict, x: torch.Tensor, horizons, cost=None) -> dict:
     """The forecasts of `x` at `horizons`, without keeping what a gradient would need, and the
-    chances of up as chances, from 0 to 1."""
+    chances as chances, from 0 to 1: of up, of QQQ's up, of a rise and of a fall; and, given
+    each row's round trip, the judge's chances of up and of down, beside flat's."""
     with torch.no_grad():
-        out = forward(params, x, horizons)
-    return out | {
-        "up": torch.sigmoid(out["up"]),
-        "market_up": torch.sigmoid(out["market_up"]),
+        out = forward(params, x, horizons, cost)
+    found = out | {
+        c: torch.sigmoid(out[c]) for c in ("up", "market_up", "rise", "fall")
     }
+    if "beyond_up" in out:
+        flat = torch.zeros_like(out["beyond_up"])
+        three = torch.softmax(
+            torch.stack([out["beyond_up"], flat, out["beyond_down"]]), dim=0
+        )
+        found |= {"beyond_up": three[0], "beyond_down": three[2]}
+    return found

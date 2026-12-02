@@ -34,6 +34,8 @@ import net_data
 
 FORECASTS = {
     "up",
+    "rise",
+    "fall",
     "z",
     "size",
     "worst",
@@ -57,6 +59,7 @@ SMALL = {  # widths small enough to work a tree by hand
     "MARKET_IDENTITY": 3,
     "MARKET_LINE": 2,
     "MARKET_SPECIAL": 3,
+    "JUDGE": 3,
 }
 
 
@@ -93,6 +96,8 @@ def made_up_targets(rows: int, horizons: int, seed: int) -> dict:
         found[name] = (found[name] > 0).double()
     for name in ("size", "market_size"):
         found[name] = found[name].abs()
+    found["rise"] = (found["z"] > 0.5).double()  # a move beyond a round trip of 0.5
+    found["fall"] = (found["z"] < -0.5).double()
     found["awake"] = torch.rand(rows, horizons, generator=g) < 0.7
     return found
 
@@ -182,6 +187,28 @@ def expected_shapes(who, inputs, eye, state, identity, line, special, specialist
     return shapes
 
 
+def expected_pair(state, identity, line, special, judge):
+    """The rise and fall specialists', the moderator's and the judge's shapes."""
+    shapes = {}
+    for name in ("rise", "fall"):
+        shapes |= {
+            f"kutbit.{name}.hidden": (state, special),
+            f"kutbit.{name}.hidden_bias": (special,),
+            f"kutbit.{name}.out": (special, 1),
+            f"kutbit.{name}.out_bias": (1,),
+            f"kutbit.{name}.read": (identity, line),
+        }
+    return shapes | {
+        "kutbit.moderator": (state, 2),
+        "kutbit.moderator_bias": (2,),
+        "kutbit.judge.hidden": (3, judge),
+        "kutbit.judge.hidden_bias": (judge,),
+        "kutbit.judge.read": (identity, judge),
+        "kutbit.judge.out": (judge, 2),
+        "kutbit.judge.out_bias": (2,),
+    }
+
+
 def test_step2_the_parameters_and_their_shapes():
     params = drawn(1)
     stock = {"up": 1, "z": 1, "size": 1, "worst": 1, "best": 1, "range": 2}
@@ -189,8 +216,10 @@ def test_step2_the_parameters_and_their_shapes():
     assert {k: tuple(v.shape) for k, v in params.items()} == (
         expected_shapes("kutbit", 971, 256, 64, 32, 32, 32, stock)
         | expected_shapes("market", 123, 64, 32, 16, 16, 16, market)
+        | expected_pair(64, 32, 32, 32, 8)
     )
-    assert sum(v.numel() for v in params.values()) == 338_059
+    # the tree of 1 December and, since step 1 of the direction study, 6,710 more
+    assert sum(v.numel() for v in params.values()) == 338_059 + 6_710
     assert (
         sum(v.numel() for k, v in params.items() if k.startswith("market.")) == 16_548
     )
@@ -199,8 +228,16 @@ def test_step2_the_parameters_and_their_shapes():
 
 def test_step2_how_each_parameter_starts():
     trees = [drawn(seed) for seed in range(1, 31)]
-    starts_at_zero = re.compile(r"_bias$|\.gain$|\.shift$|\.out$|\.read$")
+    starts_at_zero = re.compile(r"_bias$|\.gain$|\.shift$|\.out$|\.read$|moderator$")
     for name, p in trees[0].items():
+        if (
+            name == "kutbit.moderator_bias"
+        ):  # each hears the other at about 12% at first
+            assert all((tree_[name] == tree.SHARE_START).all() for tree_ in trees)
+            assert torch.sigmoid(torch.tensor(tree.SHARE_START)) == pytest.approx(
+                0.12, abs=0.005
+            )
+            continue
         if starts_at_zero.search(name):
             assert all((tree_[name] == 0).all() for tree_ in trees), name
             continue
@@ -265,8 +302,9 @@ def test_step3_near_horizons_have_near_identities():
 # --- step 4: the forecast -------------------------------------------------------------------
 
 
-def by_hand(params: dict, x: torch.Tensor, horizons) -> dict:
-    """The tree's forecasts worked in numpy, a horizon and a specialist at a time."""
+def by_hand(params: dict, x: torch.Tensor, horizons, cost=None) -> dict:
+    """The tree's forecasts worked in numpy, a horizon and a specialist at a time; with each
+    row's round trip `cost`, the judge's too."""
     p = {k: v.detach().double().numpy() for k, v in params.items()}
     x = x.double().numpy()
     raw = {}
@@ -304,6 +342,45 @@ def by_hand(params: dict, x: torch.Tensor, horizons) -> dict:
                         + p[f"{s}.out_bias"][i]
                         + straight @ reads[i]
                     )
+            if who != "kutbit":
+                continue
+            own = {
+                n: np.maximum(
+                    state @ p[f"kutbit.{n}.hidden"] + p[f"kutbit.{n}.hidden_bias"], 0
+                )
+                for n in ("rise", "fall")
+            }
+            share = 1 / (
+                1
+                + np.exp(-(state @ p["kutbit.moderator"] + p["kutbit.moderator_bias"]))
+            )
+            heard = {
+                "rise": (1 - share[:, :1]) * own["rise"] + share[:, :1] * own["fall"],
+                "fall": (1 - share[:, 1:]) * own["fall"] + share[:, 1:] * own["rise"],
+            }
+            for n in ("rise", "fall"):
+                column = raw.setdefault(n, np.empty((len(x), len(horizons))))
+                column[:, col] = (
+                    heard[n] @ p[f"kutbit.{n}.out"][:, 0]
+                    + p[f"kutbit.{n}.out_bias"][0]
+                    + straight @ (u @ p[f"kutbit.{n}.read"])
+                )
+            if cost is None:
+                continue
+            seen_by_judge = np.stack(
+                [raw["rise"][:, col], raw["fall"][:, col], np.log1p(cost)], axis=1
+            )
+            hidden = np.maximum(
+                seen_by_judge @ p["kutbit.judge.hidden"]
+                + p["kutbit.judge.hidden_bias"]
+                + u @ p["kutbit.judge.read"],
+                0,
+            )
+            found = hidden @ p["kutbit.judge.out"] + p["kutbit.judge.out_bias"]
+            for i, n in enumerate(("beyond_up", "beyond_down")):
+                raw.setdefault(n, np.empty((len(x), len(horizons))))[:, col] = found[
+                    :, i
+                ]
 
     def softplus(v):
         return np.log1p(np.exp(v))
@@ -350,6 +427,15 @@ def test_step4_the_forecast_by_hand(monkeypatch):
     # the horizons may come as a tensor, a range or a list
     again = tree.forward(params, x, torch.tensor(horizons))
     assert all(torch.equal(found[k], again[k]) for k in FORECASTS)
+    # given each row's round trip, the judge too
+    cost = torch.linspace(0.5, 9.0, 7, dtype=torch.float64)
+    judged = tree.forward(params, x, horizons, cost)
+    wanted = by_hand(params, x, horizons, cost.numpy())
+    assert set(judged) == FORECASTS | {"beyond_up", "beyond_down"}
+    for name in ("beyond_up", "beyond_down", "rise", "fall"):
+        assert judged[name].detach().numpy() == pytest.approx(
+            wanted[name], rel=1e-10, abs=1e-12
+        ), name
 
 
 def test_step4_at_first_every_horizon_looks_the_same_way(monkeypatch):
@@ -415,9 +501,18 @@ def test_step4_each_specialist_answers_for_its_own_forecasts(monkeypatch):
         "market.size": {"market_size"},
         "market.worst": {"market_worst"},
     }
+    # rise and fall hear each other through the moderator, so each of the three moves both
+    owners |= {
+        "kutbit.rise": {"rise", "fall"},
+        "kutbit.fall": {"rise", "fall"},
+        "kutbit.moderator": {"rise", "fall"},
+    }
     for prefix, mine in owners.items():
         changed = {
-            k: v + 0.5 if k.startswith(prefix + ".") else v for k, v in params.items()
+            k: v + 0.5
+            if k.startswith((prefix + ".", prefix + "_")) or k == prefix
+            else v
+            for k, v in params.items()
         }
         after = tree.forward(changed, x, horizons)
         for name in FORECASTS:
@@ -435,6 +530,48 @@ def test_step4_the_range_never_crosses_and_no_size_is_below_zero(monkeypatch):
     assert (out["low"] <= out["high"]).all()
     assert (out["size"] >= 0).all() and (out["market_size"] >= 0).all()
     assert out["z"].std() > 1  # the shaken tree forecasts wildly, and still
+
+
+def test_step4_the_moderator_sets_how_much_rise_and_fall_hear_each_other(monkeypatch):
+    small(monkeypatch)
+    params = shaken(drawn(15), 15)
+    x = torch.randn(12, 971, dtype=torch.float64)
+    horizons = [3, 90]
+
+    def rise_with(bias: float, moved: str) -> torch.Tensor:
+        changed = dict(params)
+        changed["kutbit.moderator"] = torch.zeros_like(params["kutbit.moderator"])
+        changed["kutbit.moderator_bias"] = torch.full_like(
+            params["kutbit.moderator_bias"], bias
+        )
+        before = tree.forward(changed, x, horizons)["rise"]
+        changed[moved] = params[moved] + 0.7
+        return before, tree.forward(changed, x, horizons)["rise"]
+
+    # deaf: rise hears nothing of fall's hidden layer
+    before, after = rise_with(-60.0, "kutbit.fall.hidden")
+    assert torch.equal(before, after)
+    # all ears: rise hears only fall's hidden layer, nothing of its own
+    before, after = rise_with(60.0, "kutbit.rise.hidden")
+    assert torch.equal(before, after)
+    before, after = rise_with(60.0, "kutbit.fall.hidden")
+    assert not torch.allclose(before, after)
+
+
+def test_step4_the_judge_reads_the_round_trip_and_the_pair_does_not(monkeypatch):
+    small(monkeypatch)
+    params = shaken(drawn(16), 16)
+    x = torch.randn(8, 971, dtype=torch.float64)
+    cheap = tree.forward(
+        params, x, [5, 120], torch.full((8,), 1.0, dtype=torch.float64)
+    )
+    dear = tree.forward(params, x, [5, 120], torch.full((8,), 9.0, dtype=torch.float64))
+    assert torch.equal(cheap["rise"], dear["rise"])
+    assert torch.equal(cheap["fall"], dear["fall"])
+    assert not torch.allclose(cheap["beyond_up"], dear["beyond_up"])
+    assert "beyond_up" not in tree.forward(
+        params, x, [5, 120]
+    )  # no round trip, no judge
 
 
 def test_step4_a_horizon_is_at_least_one_minute():
@@ -495,10 +632,11 @@ def test_step5_the_pinball_loss_is_smallest_at_the_quantile():
 
 def test_step5_the_loss_by_hand():
     rng = np.random.default_rng(6)
-    out = {name: torch.tensor(rng.normal(size=(3, 4))) for name in FORECASTS}
+    judged = FORECASTS | {"beyond_up", "beyond_down"}
+    out = {name: torch.tensor(rng.normal(size=(3, 4))) for name in judged}
     targets = made_up_targets(3, 4, seed=6)
     total, parts = tree.loss(out, targets)
-    assert set(parts) == FORECASTS
+    assert set(parts) == (FORECASTS | {"beyond"})
     awake = targets["awake"].numpy()
     o = {k: v.numpy()[awake] for k, v in out.items()}
     t = {k: v.numpy()[awake] for k, v in targets.items() if k != "awake"}
@@ -510,8 +648,22 @@ def test_step5_the_loss_by_hand():
     def pinball(miss, q):
         return np.where(miss > 0, q * miss, (q - 1) * miss)
 
+    flat = 1 - t["rise"] - t["fall"]
+    spread = np.log(1 + np.exp(o["beyond_up"]) + np.exp(o["beyond_down"]))
+    chance = {  # the judge's chance of what came: up, flat or down
+        "up": o["beyond_up"] - spread,
+        "flat": -spread,
+        "down": o["beyond_down"] - spread,
+    }
     wanted = {
         "up": entropy(o["up"], t["up"]).mean(),
+        "rise": entropy(o["rise"], t["rise"]).mean(),
+        "fall": entropy(o["fall"], t["fall"]).mean(),
+        "beyond": -(
+            t["rise"] * chance["up"]
+            + flat * chance["flat"]
+            + t["fall"] * chance["down"]
+        ).mean(),
         "market_up": entropy(o["market_up"], t["market_up"]).mean(),
         "low": pinball(t["z"] - o["low"], 0.1).mean(),
         "high": pinball(t["z"] - o["high"], 0.9).mean(),
@@ -520,9 +672,13 @@ def test_step5_the_loss_by_hand():
         wanted[name] = ((o[name] - t[name]) ** 2).mean()
     for name in ("market_move", "market_size", "market_worst"):
         wanted[name] = ((o[name] - t[name]) ** 2).mean()
-    for name in FORECASTS:
+    for name in FORECASTS | {"beyond"}:
         assert parts[name].item() == pytest.approx(wanted[name], rel=1e-12), name
     assert total.item() == pytest.approx(sum(wanted.values()), rel=1e-12)
+    assert ((t["rise"] + t["fall"]) <= 1).all() and flat.any() and t["fall"].any()
+    # the ruler forecasts no rise, no fall and no judge: its loss leaves them out
+    ruler = {k: v for k, v in out.items() if k not in ("rise", "fall", "beyond_up")}
+    assert set(tree.loss(ruler, targets)[1]) == FORECASTS - {"rise", "fall"}
 
 
 def test_step5_asleep_pairs_learn_nothing():
@@ -531,7 +687,7 @@ def test_step5_asleep_pairs_learn_nothing():
     def outputs():
         return {
             k: torch.tensor(rng.normal(size=(5, 3)), requires_grad=True)
-            for k in FORECASTS
+            for k in FORECASTS | {"beyond_up", "beyond_down"}
         }
 
     out = outputs()
@@ -546,6 +702,7 @@ def test_step5_asleep_pairs_learn_nothing():
         for k, v in targets.items()
     }
     garbage["z"] = torch.where(asleep, float("inf"), targets["z"])
+    garbage["rise"] = torch.where(asleep, 7.0, targets["rise"])
     garbage["worst"] = torch.where(asleep, 1e300, targets["worst"])
     for v in out.values():
         v.grad = None
@@ -559,7 +716,10 @@ def test_step5_asleep_pairs_learn_nothing():
 
 
 def test_step5_a_batch_with_nobody_awake_has_no_loss():
-    out = {k: torch.ones(2, 2, requires_grad=True) for k in FORECASTS}
+    out = {
+        k: torch.ones(2, 2, requires_grad=True)
+        for k in FORECASTS | {"beyond_up", "beyond_down"}
+    }
     targets = made_up_targets(2, 2, seed=8)
     targets["awake"] = torch.zeros(2, 2, dtype=torch.bool)
     total, parts = tree.loss(out, targets)
@@ -575,9 +735,11 @@ def test_step5_the_derivatives_match_small_differences(monkeypatch):
     )
     targets = made_up_targets(6, 3, seed=12)
 
-    def of(*values):
+    cost = torch.linspace(0.5, 4.0, 6, dtype=torch.float64)
+
+    def of(*values):  # with the judge, so its derivatives are checked too
         total, _ = tree.loss(
-            tree.forward(dict(zip(names, values)), x, [1, 7, 389]), targets
+            tree.forward(dict(zip(names, values)), x, [1, 7, 389], cost), targets
         )
         return total
 
@@ -742,6 +904,10 @@ class Planted:
             "market_move": m,
             "market_size": m.abs(),
             "market_worst": torch.minimum(m, torch.zeros(())) - 0.3,
+            "rise": (
+                z > 0.5
+            ).float(),  # a move beyond a round trip of half a usual move
+            "fall": (z < -0.5).float(),
         }
         return x, targets, torch.ones(len(index))
 
@@ -775,8 +941,10 @@ def planted():
     finally:
         for name, value in saved.items():
             setattr(tree, name, value)
-    fresh = Planted(2, 4_096)
-    return tree.forecast(params, fresh.x, JUDGED), fresh
+    fresh = Planted(
+        2, 4_096
+    )  # its round trips are one bps, as Planted.batch gives them
+    return tree.forecast(params, fresh.x, JUDGED, torch.ones(len(fresh.x))), fresh
 
 
 JUDGED = (1, 5, 100, 300)  # the edge's slope is +0.80, +0.53, −0.60 and −0.79
@@ -814,6 +982,20 @@ def test_step7_each_kutbit_learns_its_own_horizon_s_edge(planted):
         assert correlation(found, truth) > 0.95, h
         fitted = (found * truth).sum() / (truth * truth).sum()  # the slope it learned
         assert fitted.item() == pytest.approx(1.0, abs=0.3), h
+
+
+def test_step7_rise_fall_and_the_judge_learn_which_way_pays(planted):
+    out, fresh = planted
+    for col, h in enumerate(JUDGED):
+        edge = expected(fresh, h)[
+            "z"
+        ]  # the planted edge, slope(h) times the first input
+        lean = (out["rise"][:, col] - out["fall"][:, col]).double()
+        judged = (out["beyond_up"][:, col] - out["beyond_down"][:, col]).double()
+        assert correlation(lean, edge) > 0.9, h
+        assert correlation(judged, edge) > 0.9, h
+        flat = 1 - out["beyond_up"][:, col] - out["beyond_down"][:, col]
+        assert ((flat > 0) & (flat < 1)).all(), h
 
 
 def test_step7_its_chances_are_calibrated(planted):
@@ -956,7 +1138,9 @@ def test_step7_it_learns_from_the_feed_s_own_batches(monkeypatch):
     out = tree.forecast(params, x, [1, 5, 30])
     assert epochs == [1, 2]
     assert all(torch.isfinite(v).all() for v in out.values())
-    total, _ = tree.loss(out | {"up": torch.logit(out["up"])}, targets)
+    total, _ = tree.loss(
+        out | {c: torch.logit(out[c]) for c in ("up", "rise", "fall")}, targets
+    )
     assert math.isfinite(total.item())
 
 
@@ -1041,8 +1225,18 @@ def test_step8_the_forecast_keeps_no_gradient_and_gives_chances(monkeypatch):
     assert set(found) == FORECASTS
     for name in FORECASTS:
         assert found[name].shape == (9, 2) and not found[name].requires_grad
-        if name in ("up", "market_up"):
+        if name in ("up", "market_up", "rise", "fall"):
             assert torch.equal(found[name], torch.sigmoid(raw[name].detach()))
             assert ((found[name] > 0) & (found[name] < 1)).all()
         else:
             assert torch.equal(found[name], raw[name].detach())
+    # given the round trips, the judge's chances of up and down, beside flat's, add up to one
+    cost = torch.linspace(1.0, 5.0, 9, dtype=torch.float64)
+    found = tree.forecast(params, x, [1, 60], cost)
+    raw = tree.forward(params, x, [1, 60], cost)
+    up, down = raw["beyond_up"].detach(), raw["beyond_down"].detach()
+    spread = 1 + torch.exp(up) + torch.exp(down)
+    assert torch.allclose(found["beyond_up"], torch.exp(up) / spread, rtol=1e-12)
+    assert torch.allclose(found["beyond_down"], torch.exp(down) / spread, rtol=1e-12)
+    flat = 1 - found["beyond_up"] - found["beyond_down"]
+    assert ((flat > 0) & (found["beyond_up"] > 0) & (found["beyond_down"] > 0)).all()

@@ -917,9 +917,11 @@ def ruler_parts():
 
 
 def every_target(tables, feed) -> dict:
-    _, curve, _ = tables
+    _, curve, cost = tables
     rows = np.arange(len(curve["o"]))
-    return tree_data.tree_targets(curve, rows, range(1, screen.MOST + 1), feed.unit)
+    return tree_data.tree_targets(
+        curve, rows, range(1, screen.MOST + 1), feed.unit, cost
+    )
 
 
 def test_each_horizon_s_moments_are_its_awake_rows_own(monkeypatch, ruler_parts):
@@ -1140,7 +1142,7 @@ def test_the_range_s_points_are_where_the_learning_rows_fell(monkeypatch, ruler_
     x = standardised(learn[0], rows, feed)
     bare = {k: v for k, v in arrays.items() if k not in ("low", "high")}
     out = in_chunks(screen.Ruler(bare, feed.device).forecast, x, screen.CHUNK)
-    t = tree_data.tree_targets(learn[1], rows, range(1, 65), feed.unit)
+    t = tree_data.tree_targets(learn[1], rows, range(1, 65), feed.unit, learn[2])
     apart = (t["z"] - out["z"]) / np.maximum(out["size"], screen.FLOOR)
     apart[t["awake"] == 0] = np.nan
     with np.errstate(all="ignore"), pytest.warns(RuntimeWarning):
@@ -1219,7 +1221,7 @@ def test_the_karne_s_sums_are_each_pair_s_own(monkeypatch, ruler_parts):
         feed, judge[0]["day"], forecasters, cut, base, log=quiet
     )
     every = np.arange(feed.count)
-    t = tree_data.tree_targets(judge[1], every, range(1, 65), feed.unit)
+    t = tree_data.tree_targets(judge[1], every, range(1, 65), feed.unit, judge[2])
     x = standardised(judge[0], every, feed)
     forecasts = {
         name: in_chunks(f, x, screen.CHUNK // 2) for name, f in forecasters.items()
@@ -1267,7 +1269,17 @@ def test_the_tree_without_qqq_loses_only_qqq_s_moves(monkeypatch, ruler_parts):
     }
     seen = screen.tree_forecaster(params, blind=True)(x)
     wanted = tree.forecast(params, y, range(1, 65))
-    assert set(seen) == {"z", "up", "size", "worst", "best", "low", "high"}
+    assert set(seen) == {
+        "z",
+        "up",
+        "rise",
+        "fall",
+        "size",
+        "worst",
+        "best",
+        "low",
+        "high",
+    }
     assert all(torch.equal(seen[k], wanted[k]) for k in seen)
     assert not torch.equal(
         x[:, list(screen.QQQ_COLUMNS)], y[:, list(screen.QQQ_COLUMNS)]
@@ -1364,7 +1376,7 @@ def test_each_scale_s_loss_on_the_quarter_is_each_pair_s_own(monkeypatch, ruler_
     out = in_chunks(
         screen.as_logits(stand_in), standardised(learn[0], quarter, feed), 3
     )
-    t = tree_data.tree_targets(learn[1], quarter, range(1, 65), feed.unit)
+    t = tree_data.tree_targets(learn[1], quarter, range(1, 65), feed.unit, learn[2])
     awake = t["awake"] > 0
     np.testing.assert_array_equal(pairs, awake.sum(axis=0))
     grid = np.array((0.0, *screen.SCALES))
@@ -1606,6 +1618,7 @@ def test_screen_and_tree_agree_on_the_market_s_columns():
     import tree
 
     assert screen.MARKET_COLUMNS == tree.MARKET_COLUMNS and screen.INPUTS == tree.INPUTS
+    assert screen.PAIR == tree.PAIR
     assert screen.QUANTILES == tree.QUANTILES and screen.MOST == tree.MOST
 
 
