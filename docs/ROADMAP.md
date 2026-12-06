@@ -184,11 +184,16 @@ week alongside university.
     alone, no new input, in four steps (the direction study in `TECHNIQUES.md`). The first, his
     design, is written (#145): a rise and a fall specialist that count only moves beyond the
     round trip, a moderator that sets how much they hear each other, and a judge above them
-    that reads both and the round trip; 344,769 numbers. The screen now judges the judge's lean
-    against the old direction and the ridge, and its next run shows whether the judge forecasts
-    the return better. Then the initiative, the commanders and the top KUTBIT, before any rules
-    are written. `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or
-    not, and why. The bank of real paths and the simulator wait for a forecast that pays its
+    that reads both and the round trip; 344,769 numbers. The fourth screen (2-3 December) said
+    no: the judge's lean was behind the old direction at 28 horizons and ahead at none, rise −
+    fall was behind it at 218, and nothing paid its own cost. Learning them did raise the
+    return's correlation in every band. Splitting the label at the round trip had thrown away
+    the sign of every move smaller than the cost and counted every move beyond it alike, so
+    step 1b teaches the old label by the move's size: one head weighs each pair's cross-entropy
+    by |z|, another learns a soft label, Φ(z), both judged beside the old direction. Then the
+    initiative, the commanders and the top KUTBIT, before any rules are written.
+    `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or not, and
+    why. The bank of real paths and the simulator wait for a forecast that pays its
     own costs.
 - **The nightly prices come from Alpaca since 11 November 2026 (decision 0022).** EODHD's
   subscription ended; its history to 10 November is kept as it is and continued each night
