@@ -105,6 +105,8 @@ VALUES = ("z", "size", "worst", "best", "market_move", "market_size", "market_wo
 CHANCES = ("up", "market_up")
 # the rise and fall specialists' chances (tree.PAIR); the screen judges them from the next step
 PAIR = ("rise", "fall")
+# step 1b's two heads of the old label, up (tree.BY_SIZE), each a chance of up
+BY_SIZE = ("sized", "soft")
 # the parts of tree.loss the horizon KUTBITs answer for: they choose the tree's epochs, while
 # the market expert's are for information
 CHOSEN_BY = (
@@ -586,7 +588,9 @@ def tree_forecaster(params, blind: bool = False, calibrate=None):
             out = forward_of(members, x, hs, cost)
             if calibrate is not None:
                 out = calibrate(out)
-        out = out | {c: torch.sigmoid(out[c]) for c in CHANCES + PAIR}
+        out = out | {
+            c: torch.sigmoid(out[c]) for c in CHANCES + PAIR + BY_SIZE if c in out
+        }
         if "beyond_up" in out:  # the judge's three chances, as tree.forecast gives them
             flat = torch.zeros_like(out["beyond_up"])
             three = torch.softmax(

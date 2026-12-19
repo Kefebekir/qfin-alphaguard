@@ -1410,6 +1410,8 @@ def test_the_tree_without_qqq_loses_only_qqq_s_moves(monkeypatch, ruler_parts):
         "up",
         "rise",
         "fall",
+        "sized",
+        "soft",
         "size",
         "worst",
         "best",
