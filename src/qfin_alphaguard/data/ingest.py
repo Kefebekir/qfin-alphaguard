@@ -1,5 +1,6 @@
 """Load price data: EODHD's history continued by Alpaca, or the synthetic generator."""
 
+import math
 import re
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -305,7 +306,9 @@ def _events(
     A stock dividend of rate x is a split of 1 + x. A spin-off is a split whose
     ratio is the fall in Alpaca's spin-off adjustment across its ex-date, from
     its bars adjusted for spin-offs alone; one Alpaca does not adjust for is left
-    out.
+    out. A spin-off takes part of the price away, so its ratio is above one; where
+    Alpaca's is not, the ratio is reckoned from the two companies' closes on the
+    ex-date instead (_reckoned_ratio).
     """
     events: list[Split | Dividend] = []
     spun = []
@@ -324,10 +327,10 @@ def _events(
             case "cash_dividends" if action["rate"] > 0:
                 events.append(Dividend(ticker, day, action["rate"]))
             case "spin_offs":
-                spun.append((ticker, day))
+                spun.append((ticker, day, action))
     if spun:
-        symbols = sorted({alpaca_symbol(t) for t, _ in spun})
-        first = min(day for _, day in spun) - timedelta(days=10)
+        symbols = sorted({alpaca_symbol(t) for t, _, _ in spun})
+        first = min(day for _, day, _ in spun) - timedelta(days=10)
         raw = client.daily_bars(symbols, first, end)
         alone = client.daily_bars(symbols, first, end, adjustment="spin-off")
         factor = raw.join(alone, on=["ticker", "date"], suffix="_spun").select(
@@ -335,7 +338,7 @@ def _events(
             "date",
             (pl.col("close_spun") / pl.col("close")).alias("factor"),
         )
-        for ticker, day in spun:
+        for ticker, day, action in spun:
             around = factor.filter(pl.col("ticker") == ticker).sort("date")
             after = around.filter(pl.col("date") == day)["factor"]
             before = around.filter(pl.col("date") < day)["factor"]
@@ -343,9 +346,45 @@ def _events(
                 raise ValueError(f"no bars around {ticker}'s spin-off on {day}")
             # Alpaca lists spin-offs of warrants, such as GameStop's in October
             # 2025, and leaves the prices as they were.
-            if after[0] != before[-1]:
-                events.append(Split(ticker, day, after[0] / before[-1]))
+            if after[0] == before[-1]:
+                continue
+            ratio = after[0] / before[-1]
+            # Alpaca adjusted International Paper's prices before its spin-off of
+            # 7 December 2026 to below zero, a ratio of -0.77.
+            if not (math.isfinite(ratio) and ratio > 1):
+                alpaca_ratio = ratio
+                ratio = _reckoned_ratio(client, raw, ticker, day, action, end)
+                print(
+                    f"[warning] spin_off: Alpaca's ratio for {ticker} on {day} was "
+                    f"{alpaca_ratio:.4f}; reckoned from the closes: {ratio:.6f}"
+                )
+            events.append(Split(ticker, day, ratio))
     return events
+
+
+def _reckoned_ratio(
+    client: AlpacaClient,
+    raw: pl.DataFrame,
+    ticker: str,
+    day: date,
+    action: dict,
+    end: datetime,
+) -> float:
+    """A spin-off's ratio from the two companies' closes on its ex-date: one plus
+    the new shares' worth over the parent's close, so that the parent's return on
+    the ex-date is that of a holder who kept the new shares to the close."""
+    spun = action["new_symbol"]
+    shares = action["new_rate"] / action["source_rate"]
+    parent = raw.filter(
+        (pl.col("ticker") == alpaca_symbol(ticker)) & (pl.col("date") == day)
+    )["close"]
+    worth = client.daily_bars([spun], day, end).filter(pl.col("date") == day)["close"]
+    if parent.is_empty() or worth.is_empty():
+        raise ValueError(
+            f"Alpaca's adjustment of {ticker}'s spin-off on {day} is not a fall, and "
+            f"{ticker} or {spun} has no bar that day to reckon it from"
+        )
+    return 1 + shares * worth[0] / parent[0]
 
 
 def download_sp500(
