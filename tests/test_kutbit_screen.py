@@ -7,6 +7,7 @@ The tests that need PyTorch run in data/llmenv and are skipped elsewhere:
 """
 
 import importlib.util
+import itertools
 import json
 import math
 import sys
@@ -143,9 +144,14 @@ def test_the_settings():
         "rise",
         "fall",
         "beyond",
+        "sized",
+        "soft",
     )
     assert screen.JUDGE_CHANCES == ("beyond_up", "beyond_down")
-    assert screen.VIEWS == ("lean", "pair lean", "old lean")
+    assert screen.STEP1 == ("lean", "pair lean", "old lean")
+    assert screen.STEP1B == ("sized lean", "soft lean")
+    assert screen.VIEWS == screen.STEP1 + screen.STEP1B
+    assert screen.LEANS == ("lean", "sized lean", "soft lean")
     assert len(screen.SCALES) == 200 and screen.SCALES[0] == 0.01
     assert screen.SCALES[-1] == 2.0 and 1.0 in screen.SCALES
     assert np.allclose(np.diff(screen.SCALES), 0.01)
@@ -536,9 +542,9 @@ def test_the_karne_marks_each_horizon_and_keeps_each_forecaster_s_measures(monke
     assert k["pairs"] == p["awake"].sum(axis=0).tolist()
 
 
-def karne_with(t: float, where: str, views: bool = False) -> dict:
-    """A karne with every t at 0.5 but one: `where` names it; with `views`, the direction
-    study's too."""
+def karne_with(t: float, where: str, views: tuple[str, ...] = ()) -> dict:
+    """A karne with every t at 0.5 but one: `where` names it; with the direction study's
+    leans in `views`, theirs too."""
     bands = [{"mean": 0.0, "t": 0.5, "n": 250} for _ in screen.BANDS]
 
     def at(name):
@@ -566,12 +572,12 @@ def karne_with(t: float, where: str, views: bool = False) -> dict:
         "up": {"bands": at("tree over ruler up")},
         "size": {"bands": at("tree over ruler size")},
     }
-    if views:
-        forecasters["lean"] = {
-            "z": {"corr_bands": at("lean z")},
-            "strongest": {"bands": at("lean strongest")},
+    for lean in views:
+        forecasters[lean] = {
+            "z": {"corr_bands": at(f"{lean} z")},
+            "strongest": {"bands": at(f"{lean} strongest")},
         }
-        margins["lean over old lean"] = {"z": {"bands": at("lean over old lean")}}
+        margins[f"{lean} over old lean"] = {"z": {"bands": at(f"{lean} over old lean")}}
     return {"forecasters": forecasters, "margins": margins}
 
 
@@ -600,17 +606,35 @@ def test_the_placebo_fails_where_a_direction_measure_reaches_three(where):
     assert screen.verdict(karne_with(float("nan"), where))["passed"]
 
 
-@pytest.mark.parametrize("where", ["lean z", "lean strongest", "lean over old lean"])
-def test_the_placebo_also_asks_the_judge_s_lean(where):
-    assert screen.verdict(karne_with(0.5, where, views=True))["passed"]
-    found = screen.verdict(karne_with(3.0, where, views=True))
+@pytest.mark.parametrize(
+    "where",
+    [
+        f"{lean} {part}"
+        for lean in ("lean", "sized lean", "soft lean")
+        for part in ("z", "strongest", "over old lean")
+    ],
+)
+def test_the_placebo_also_asks_each_lean(where):
+    leans = screen.LEANS
+    assert screen.verdict(karne_with(0.5, where, views=leans))["passed"]
+    found = screen.verdict(karne_with(3.0, where, views=leans))
     assert not found["passed"] and len(found["reached"]) == 1
+    assert found["reached"][0][0].startswith(
+        where.removesuffix(" z").removesuffix(" strongest")
+    )
     two_sided = "strongest" not in where
     assert (
-        screen.verdict(karne_with(-3.2, where, views=True))["passed"] is not two_sided
+        screen.verdict(karne_with(-3.2, where, views=leans))["passed"] is not two_sided
     )
-    # four bands of the lean's correlation, its strongest 1% and its margin, beside the rest
-    assert found["checked"] == 2 * (4 + 1) * 6 + 2 * 6 + 3 * 6
+    # for each lean, six bands of its correlation, its strongest 1% and its margin over the
+    # old direction, beside the rest: 126 in all
+    assert found["checked"] == 2 * (4 + 1) * 6 + 2 * 6 + 3 * 3 * 6 == 126
+
+
+def test_the_placebo_of_a_record_from_before_step_1b_asks_the_judge_s_lean_alone():
+    found = screen.verdict(karne_with(3.0, "lean over old lean", views=("lean",)))
+    assert not found["passed"] and found["checked"] == 90
+    assert screen.verdict(karne_with(3.0, "sized lean z", views=("lean",)))["passed"]
 
 
 @pytest.mark.parametrize(
@@ -824,6 +848,8 @@ def renamed(p: dict, names: dict) -> dict:
 def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     tmp_path, monkeypatch
 ):
+    import html
+
     small(monkeypatch)
     p = renamed(
         made_up_pairs(7),
@@ -835,6 +861,8 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
             "lean": "close",
             "pair lean": "noise",
             "old lean": "noise",
+            "sized lean": "close",
+            "soft lean": "noise",
         },
     )
     screen_record = record_of(
@@ -850,6 +878,10 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
             ("lean", "pair lean"),
             ("lean", "ruler"),
             ("pair lean", "old lean"),
+            ("sized lean", "old lean"),
+            ("soft lean", "old lean"),
+            ("sized lean", "ruler"),
+            ("soft lean", "ruler"),
         ],
     )
     placebo = screen_record | {"verdict": screen.verdict(screen_record["karne"])}
@@ -881,15 +913,33 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     assert ">the judge against the old direction<" in page
     assert ">the judge&#x27;s lean: its correlation<" in page
     assert "<td>pair lean</td>" in page and "<td>old lean</td>" in page  # their 1%
+    assert (
+        "The direction study, step 1b: the old direction taught by the move's size"
+        in page
+    )
+    assert ">weighed by the move&#x27;s size, against the old direction<" in page
+    assert ">the soft label, against the ridge&#x27;s return<" in page
+    assert ">the soft label Φ(z): its correlation<" in page
+    assert "<td>sized lean</td>" in page and "<td>soft lean</td>" in page  # their 1%
+    tips = []  # step 1b's strip: each row its own lean's margin over the old direction
+    for name, key in (
+        ("weighed by the move's size", "sized lean over old lean"),
+        ("the soft label Φ(z)", "soft lean over old lean"),
+    ):
+        m = screen_record["karne"]["margins"][key]["z"]
+        mean, t = screen.signed(m["mean"][63], 4), screen.signed(m["t"][63], 1)
+        tips.append(html.escape(f"KUTBIT-64, {name}|margin {mean}, t {t}"))
+        assert tips[-1] in page, name
+    assert tips[0].split("|")[1] != tips[1].split("|")[1]  # so a swap is seen
     assert "The chances' scales, chosen on the learning years' last quarter" in page
     assert page.count("direction (Yön): its scale") == 1 and ">0.37<" in page
     assert ">0.69301<" in page and ">0.69404<" in page and ">0.69311<" in page
     assert (
-        "epoch 2, their average|the KUTBITs&#x27; loss on the quarter 2.90000|kept"
+        "epoch 2, their average|the KUTBITs&#x27; loss on the quarter 3.48000|kept"
         in page
     )
     assert (
-        "epoch 2, as they stand|the KUTBITs&#x27; loss on the quarter 2.92000" in page
+        "epoch 2, as they stand|the KUTBITs&#x27; loss on the quarter 3.50400" in page
     )
     assert page.count("stroke-dasharray='6 4'") == 1  # the average's line, dashed
     assert page.count(">kept</text>") == 1
@@ -899,8 +949,9 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     assert "Without QQQ, 2026-12-01 11:00 UTC" in page
     assert "The placebo failed" in page
     assert "screen-2026-12-01-0900" in page and "screen-2026-12-01-1000" in page
-    # the screen's two strips, the judge's, what its seeds add, and the tree without QQQ
-    assert page.count("<svg class=strip") == 5 and "KUTBIT-64, return (Getiri)" in page
+    # the screen's two strips, the judge's, step 1b's, what its seeds add, and the tree
+    # without QQQ
+    assert page.count("<svg class=strip") == 6 and "KUTBIT-64, return (Getiri)" in page
     assert "An ensemble of 5 seeds (1, 2, 3, 4, 5)" in page
     assert "What the seeds add: the ensemble against one tree" in page
     assert (
@@ -920,6 +971,20 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
     path = screen.write(only, "screen-2026-12-01-1200", before)  # a record from before
     assert "its loss on a sample of the judged days" in path.read_text()
     k = screen_record["karne"]
+    step1 = screen_record | {  # a record of #146's: the judge, but not step 1b
+        "karne": k
+        | {
+            "forecasters": {
+                n: v for n, v in k["forecasters"].items() if n not in screen.STEP1B
+            },
+            "margins": {
+                n: v for n, v in k["margins"].items() if n not in screen.STEP1B_PAIRS
+            },
+        }
+    }
+    found = screen.write(only, "screen-2026-12-01-1250", step1).read_text()
+    assert "The direction study, step 1:" in found and "step 1b" not in found
+    assert found.count("<svg class=strip") == 4
     unscaled = (
         screen_record
         | {  # a record of #139's: one way, no scales, no rise and fall
@@ -929,7 +994,7 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
                     {
                         p: v
                         for p, v in e["last"].items()
-                        if p not in ("rise", "fall", "beyond")
+                        if p not in ("rise", "fall", "beyond", "sized", "soft")
                     }
                     for e in screen_record["tree"]["check"]
                 ],
@@ -940,7 +1005,9 @@ def test_the_page_shows_the_screen_the_tree_without_qqq_and_the_placebo(
                     n: v for n, v in k["forecasters"].items() if n not in screen.VIEWS
                 },
                 "margins": {
-                    n: v for n, v in k["margins"].items() if n not in screen.VIEW_PAIRS
+                    n: v
+                    for n, v in k["margins"].items()
+                    if n not in screen.VIEW_PAIRS | screen.STEP1B_PAIRS
                 },
             },
         }
@@ -1022,6 +1089,36 @@ def test_the_views_table_counts_each_comparison_s_horizons():
         {"z": karne["margins"]["lean over old lean"]["z"]}, ["z"]
     )
     assert "<td class=num>2</td><td class=num>1</td><td class=num>1</td>" in table
+    # step 1b's pairs and views, given
+    corr |= {n: banded(0.01 * i) for i, n in enumerate(screen.STEP1B, start=1)}
+    karne["margins"] |= {
+        "sized lean over old lean": margin([1] * 6, [2.5] * 6, 0.003),
+        "soft lean over old lean": margin(
+            [0, 0, 0, 0, 0, -1], [0.5] * 5 + [-2.1], -0.002
+        ),
+        "sized lean over ruler": margin([-1] * 6, [-2.5] * 6, -0.004),
+        "soft lean over ruler": margin([0] * 6, [0.1] * 6, 0.0005),
+    }
+    karne["forecasters"] |= {n: {"z": {"corr_bands": corr[n]}} for n in screen.STEP1B}
+    found = screen.views_table(karne, screen.STEP1B_PAIRS, screen.STEP1B_NAMES)
+    rows = [
+        re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row)
+        for row in re.findall(r"<tr>(.*?)</tr>", found)
+    ]
+    assert rows[1:5] == [
+        [html.escape(name), *counts]
+        + [screen.with_t(b) for b in karne["margins"][key]["z"]["bands"]]
+        for (key, name), counts in zip(
+            screen.STEP1B_PAIRS.items(),
+            [["6", "0", "0"], ["0", "5", "1"], ["0", "0", "6"], ["0", "6", "0"]],
+            strict=True,
+        )
+    ]
+    assert rows[5:] == [
+        [html.escape(f"{name}: its correlation"), "", "", ""]
+        + [screen.with_t(b) for b in corr[key]]
+        for key, name in screen.STEP1B_NAMES.items()
+    ]
 
 
 # --- with PyTorch ---------------------------------------------------------------------------
@@ -1485,6 +1582,7 @@ def judging_stand_in(seed: int):
             1, -1, screen.MOST
         )
         out |= {"rise": torch.sigmoid(a), "fall": torch.sigmoid(-2 * a)}
+        out |= {"sized": torch.sigmoid(1.5 * a), "soft": torch.sigmoid(0.5 * a + 0.1)}
         if (
             cost is None
         ):  # as the tree's, a judge only where each row's round trip is given
@@ -1498,7 +1596,7 @@ def judging_stand_in(seed: int):
     return forecast, made
 
 
-def test_three_views_of_the_direction_from_one_forecast_a_chunk(monkeypatch):
+def test_five_views_of_the_direction_from_one_forecast_a_chunk(monkeypatch):
     torch = pytest.importorskip("torch")
     small(monkeypatch)
     forecast, made = judging_stand_in(4)
@@ -1509,10 +1607,15 @@ def test_three_views_of_the_direction_from_one_forecast_a_chunk(monkeypatch):
     out = forecast(x, cost)
     made.clear()
     seen = {name: view(x, cost) for name, view in views.items()}
-    assert len(made) == 1  # three views, one forecast
+    assert len(made) == 1  # five views, one forecast
     assert torch.equal(seen["lean"]["z"], out["beyond_up"] - out["beyond_down"])
     assert torch.equal(seen["pair lean"]["z"], out["rise"] - out["fall"])
     assert torch.equal(seen["old lean"]["z"], 2 * out["up"] - 1)
+    assert torch.equal(seen["sized lean"]["z"], 2 * out["sized"] - 1)
+    assert torch.equal(seen["soft lean"]["z"], 2 * out["soft"] - 1)
+    # each its own, so that none can stand in for another
+    leans = [seen[n]["z"] for n in screen.VIEWS]
+    assert all(not torch.equal(a, b) for a, b in itertools.combinations(leans, 2))
     assert all(set(found) == {"z"} for found in seen.values())
     tree_(x, cost)  # the same inputs: no new forecast
     assert len(made) == 1
@@ -1537,7 +1640,7 @@ def test_a_view_judged_beside_its_tree_is_judged_as_alone(monkeypatch, ruler_par
     made.clear()
     sums, _, _ = screen.judged(feed, judge[0]["day"], together, cut, base, quiet)
     chunks = -(-feed.count // (screen.CHUNK // 2))
-    assert len(made) == chunks  # one forecast a chunk for the tree and its three views
+    assert len(made) == chunks  # one forecast a chunk for the tree and its five views
     lean = screen.views_of(screen.cached(judging_stand_in(5)[0]))["lean"]
     alone, _, _ = screen.judged(
         feed, judge[0]["day"], {"lean": lean}, {"lean": cut["lean"]}, base, quiet
@@ -1552,6 +1655,7 @@ def test_the_tree_s_chances_are_scaled_before_they_become_chances(monkeypatch):
     torch = pytest.importorskip("torch")
     import tree
 
+    assert screen.BY_SIZE == tree.BY_SIZE and screen.PAIR == tree.PAIR
     small(monkeypatch)
     g = torch.Generator().manual_seed(4)
     params = {  # shaken, so that a new tree forecasts something
@@ -1955,11 +2059,28 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
         "lean over pair lean",
         "lean over ruler",
         "pair lean over old lean",
+        "sized lean over old lean",
+        "soft lean over old lean",
+        "sized lean over ruler",
+        "soft lean over ruler",
     }
     assert set(k["forecasters"]) == {"tree", "one tree", "ruler", *screen.VIEWS}
-    assert set(k["margins"]["lean over old lean"]) == {"z"}  # a view is only a return
-    assert set(record["judged_loss"]["tree"]) >= {"rise", "fall", "beyond"}
-    assert "beyond" not in record["judged_loss"]["ruler"]
+    for pair in (
+        "lean over old lean",
+        "sized lean over old lean",
+        "soft lean over ruler",
+    ):
+        assert set(k["margins"][pair]) == {"z"}  # a view is only a return
+    assert set(record["judged_loss"]["tree"]) >= {
+        "rise",
+        "fall",
+        "beyond",
+        "sized",
+        "soft",
+    }
+    assert not {"beyond", "sized", "soft"} & set(record["judged_loss"]["ruler"])
+    for part in ("sized", "soft"):  # the epochs were chosen by them too
+        assert all(part in e["last"] for e in record["tree"]["check"])
     assert np.isfinite(
         k["margins"]["tree over ruler"]["z"]["mean"][:59]
     ).all()  # 2+ a day
@@ -1984,7 +2105,8 @@ def test_the_screen_end_to_end_learns_the_tree_as_tree_learning_does(
     }
     assert record["gpu_peak_gb"] is None  # on the CPU
     found = screen.verdict(k)
-    assert found["checked"] == 2 * (4 + 1) * 4 + 2 * 4 + 3 * 4  # the lean's too
+    # and three for each of the three leans, in each of the four bands
+    assert found["checked"] == 2 * (4 + 1) * 4 + 2 * 4 + 3 * 3 * 4
     record |= {
         "run_utc": "2026-12-01 10:00",
         "code": screen.fingerprint(),
