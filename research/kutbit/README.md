@@ -347,15 +347,26 @@ direction two more specialists, with the old direction specialist beside them as
 - a judge reads both and the row's round trip and gives the chances of up, flat and down beyond
   it. The specialists never see the round trip; the judge does.
 
+Its step 1b (6 December 2026; `TECHNIQUES.md`) teaches the old label, up, by the move's size, in
+two heads of one output each beside the old direction specialist, built as the six are:
+- `sized` counts each pair's cross-entropy as much as its move, |z|, so its lean, 2·P − 1, tends
+  to the mean move over the mean size, E[z] / E|z|;
+- `soft` learns the soft label Φ(z), the chance that the drift was up given the move: 54% after
+  a move of 0.1, 84% after a move of 1.
+
+Neither sees the round trip. GCE, the noise-robust loss first offered, would be a scaled
+cross-entropy with the chances between 0.45 and 0.55, so it waits in step 3.
+
 A new tree forecasts nothing. It learns only where a KUTBIT is awake, by the cross-entropy for
 the chances, a three-way cross-entropy for the judge, the square error for the values and the
 pinball loss for the range, with Adam written by hand, from batches of 4,096 rows at 64
-horizons drawn evenly in log h. It has 344,769 numbers. On planted rows, a small tree learns
+horizons drawn evenly in log h. It has 351,043 numbers. On planted rows, a small tree learns
 each horizon's own edge as its sign turns between one minute and the afternoon, chances that
 come true as often as they say, a range that holds 80% and widens on wild rows, and bends no
-straight line sees; rise − fall and the judge's lean follow a planted edge. On the laptop's GPU
-an epoch of 2016-2017 takes about 3.1 minutes a tree, 2.3 before the judge. The tests run in
-`data/llmenv`:
+straight line sees; rise − fall and the judge's lean follow a planted edge; and step 1b's heads
+lean as their losses say, `sized` surer than up's true chance and `soft` less sure. On the
+laptop's GPU an epoch of 2016-2017 takes about 3.6 minutes a tree: 3.1 before step 1b's heads,
+2.3 before the judge. The tests run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
@@ -417,15 +428,17 @@ The karne, for each of the 389 KUTBITs and each band of the six commanders:
   ruler's;
 - the strongest 1% of the return's forecasts at each horizon, traded in their direction: the
   hedged return in bps after each signal's own round trip, with a t clustered by day;
-- the direction study: three views of the tree's direction, each judged as a return forecast,
+- the direction study: five views of the tree's direction, each judged as a return forecast,
   by each day's correlation with z and by its strongest 1% after their own cost:
   - the judge's lean, P(up) − P(down) beyond the round trip;
   - the rise and fall specialists' P(rise) − P(fall), before the judge;
-  - the old direction specialist's 2·P(up) − 1.
+  - the old direction specialist's 2·P(up) − 1;
+  - step 1b's two leans, 2·P − 1 of the head weighed by |z| and of the soft label's.
 
   The judge's lean has a margin, day by day, over the old direction, over rise − fall and over
-  the ridge's return; rise − fall has one over the old direction. Each row's round trip goes to
-  the judge, and the three views come from one forecast of the tree a chunk.
+  the ridge's return; rise − fall has one over the old direction; each of step 1b's leans has
+  one over the old direction and over the ridge's return. Each row's round trip goes to the
+  judge, and the five views come from one forecast of the tree a chunk.
 
 A specialist is ahead of its ruler at a horizon where its margin reaches a t of 2: in each day's
 correlation for the return and the direction, whose edge is so small that a forecast's own noise
@@ -440,16 +453,16 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 ```
 
 - `smoke`: the first 30 random-walk days of each year and of the check quarter through every
-  step, timed; it shows no score. On the laptop it takes about 14 minutes.
-  - With the rise and fall specialists and the judge, it puts a full screen at about 96 minutes
-    if the first epoch is kept, so that two more are learned, and at 365 if all ten are learned
-    and kept; before them, 70 and 270.
-  - Each epoch of the five members on the rows before the quarter takes about 13.5 minutes, and
-    reading the quarter after it, in both ways, 5. Learning again on all the rows takes 15.5 an
-    epoch. The two new specialists add about a third to an epoch, as two more of the six
-    would.
-  - The ruler takes 5, the scales of the ensemble and of one tree 5.5, and the karne 12.5. The
-    GPU's peak is 2.6 GB.
+  step, timed; it shows no score. On the laptop it takes about 16 minutes.
+  - With step 1b's two heads, it puts a full screen at about 108 minutes if the first epoch is
+    kept, so that two more are learned, and at 415 if all ten are learned and kept; before
+    them, 96 and 365, and before the rise and fall specialists and the judge, 70 and 270.
+  - Each epoch of the five members on the rows before the quarter takes about 15.5 minutes, and
+    reading the quarter after it, in both ways, 5.5. Learning again on all the rows takes 18 an
+    epoch. Step 1b's two heads add about a sixth to an epoch; the rise and fall specialists
+    had added a third, as two more of the six would.
+  - The ruler takes 5, the scales of the ensemble and of one tree 6, and the karne 14.5, with
+    its two more views. The GPU's peak is 2.7 GB.
   - Before the judge, one tree took about a fifth of each of those: a screen of one tree was
     about 20 minutes. `SEEDS` sets how many members there are.
   - On the walks, before the judge, the ensemble's loss on the quarter, 3.6022, was below one
@@ -458,8 +471,9 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
     stay at the rate of up.
 - `placebo`: the screen on random walks. No direction measure (each day's correlation of the
   return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
-  them, and the strongest 1%; the judge's lean, its strongest 1% and its margin over the old
-  direction) may reach |t| 3 in any band. Losses are shown, not gated: a
+  them, and the strongest 1%; for each lean, the judge's and step 1b's two, its correlation, its
+  strongest 1% and its margin over the old direction: 126 checks) may reach |t| 3 in any band.
+  Losses are shown, not gated: a
   forecast's own noise adds to its loss every day, so on walks the ridge's Brier score is worse
   than the rate of up's by a steady margin. A walk keeps each minute's usual move and the beta,
   so how wild a row is can be known: size, worst, best and range are shown too.
@@ -477,12 +491,12 @@ the scales come from the tree of the epoch kept; that learning stops once two ep
 bring no new least, in either way; that each member it keeps is `tree.learning`'s with its own
 seed, bit for bit, in the way kept; that the ensemble forecasts its members' mean; that each
 tree's Brier score in the karne, the ensemble's and one tree's, is its own, pair by pair; that
-the screen's forecaster gives the judge's chances as `tree.forecast` does; and that the three
-views of the direction come from one forecast of the tree a chunk and are judged beside it as
-they would be alone. The tests learn ensembles of two, so that they run in seconds. Each change
-came with planted bugs, each caught: 103 with the scales (36 new and the 67 before them), 28
-with the average and the patience in `tree.py` and `screen.py`, 19 with the ensemble, and 38
-with the judge's screen. The tests that need PyTorch run in `data/llmenv`:
+the screen's forecaster gives the judge's and step 1b's chances as `tree.forecast` does; and that
+the five views of the direction come from one forecast of the tree a chunk and are judged beside
+it as they would be alone. The tests learn ensembles of two, so that they run in seconds. Each
+change came with planted bugs, each caught: 103 with the scales (36 new and the 67 before them),
+28 with the average and the patience in `tree.py` and `screen.py`, 19 with the ensemble, 38
+with the judge's screen, and 29 with step 1b: 14 in its heads and 15 in their screen. The tests that need PyTorch run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py

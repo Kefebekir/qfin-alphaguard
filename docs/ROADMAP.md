@@ -190,8 +190,10 @@ week alongside university.
     return's correlation in every band. Splitting the label at the round trip had thrown away
     the sign of every move smaller than the cost and counted every move beyond it alike, so
     step 1b teaches the old label by the move's size: one head weighs each pair's cross-entropy
-    by |z|, another learns a soft label, Φ(z), both judged beside the old direction. Then the
-    initiative, the commanders and the top KUTBIT, before any rules are written.
+    by |z|, another learns a soft label, Φ(z), both judged beside the old direction. Both heads
+    and their screen are written (351,043 numbers) and wait for Efe's placebo and screen, about
+    108 minutes each. Then the initiative, the commanders and the top KUTBIT, before any rules
+    are written.
     `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or not, and
     why. The bank of real paths and the simulator wait for a forecast that pays its
     own costs.
