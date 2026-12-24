@@ -27,7 +27,7 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; the tree's feed reads it |
 | The tree's feed: each row's inputs and round trip, and at every horizon the targets of the specialists and the market expert, a rise and a fall beyond the round trip included, gathered on the GPU | `tree_data.py` | built and checked; the tree learns from it |
 | The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, a rise and a fall specialist who talk and a judge above them, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80%, and its judge's lean follows a planted edge |
-| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run three times on 1-2 December. The third, an ensemble of five seeds with its chances scaled: the size, the worst and best moments and the range beat their ridges at 366-383 of 389 horizons, the direction at 176 and the return at 192; its chances were no longer too sure, and nothing paid its own cost. Its next run judges the judge's lean against the old direction |
+| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run four times on 1-3 December. The third, an ensemble of five seeds with its chances scaled: the size, the worst and best moments and the range beat their ridges at 366-383 of 389 horizons, the direction at 176 and the return at 192; its chances were no longer too sure. The fourth judged the rise and fall specialists' judge: its lean was behind the old direction at 28 horizons and ahead at none, though learning them raised the return's correlation in every band. Nothing has paid its own cost. Its next run judges the direction taught by the move's size |
 | The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
 | The members: each member of the screen's ensemble judged alone on 2018 beside it, a diagnostic | `members.py` → `data/kutbit/screen/members.html` | run on 2 December: the first seed was the best of the five in the return's correlation in every band, and the ensemble beat the members' mean in every band; the first seed was lucky, and the ensemble is the fairer picture |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
@@ -347,15 +347,26 @@ direction two more specialists, with the old direction specialist beside them as
 - a judge reads both and the row's round trip and gives the chances of up, flat and down beyond
   it. The specialists never see the round trip; the judge does.
 
+Its step 1b (6 December 2026; `TECHNIQUES.md`) teaches the old label, up, by the move's size, in
+two heads of one output each beside the old direction specialist, built as the six are:
+- `sized` counts each pair's cross-entropy as much as its move, |z|, so its lean, 2·P − 1, tends
+  to the mean move over the mean size, E[z] / E|z|;
+- `soft` learns the soft label Φ(z), the chance that the drift was up given the move: 54% after
+  a move of 0.1, 84% after a move of 1.
+
+Neither sees the round trip. GCE, the noise-robust loss first offered, would be a scaled
+cross-entropy with the chances between 0.45 and 0.55, so it waits in step 3.
+
 A new tree forecasts nothing. It learns only where a KUTBIT is awake, by the cross-entropy for
 the chances, a three-way cross-entropy for the judge, the square error for the values and the
 pinball loss for the range, with Adam written by hand, from batches of 4,096 rows at 64
-horizons drawn evenly in log h. It has 344,769 numbers. On planted rows, a small tree learns
+horizons drawn evenly in log h. It has 351,043 numbers. On planted rows, a small tree learns
 each horizon's own edge as its sign turns between one minute and the afternoon, chances that
 come true as often as they say, a range that holds 80% and widens on wild rows, and bends no
-straight line sees; rise − fall and the judge's lean follow a planted edge. On the laptop's GPU
-an epoch of 2016-2017 takes about 3.1 minutes a tree, 2.3 before the judge. The tests run in
-`data/llmenv`:
+straight line sees; rise − fall and the judge's lean follow a planted edge; and step 1b's heads
+lean as their losses say, `sized` surer than up's true chance and `soft` less sure. On the
+laptop's GPU an epoch of 2016-2017 takes about 3.6 minutes a tree: 3.1 before step 1b's heads,
+2.3 before the judge. The tests run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_tree.py
@@ -417,15 +428,17 @@ The karne, for each of the 389 KUTBITs and each band of the six commanders:
   ruler's;
 - the strongest 1% of the return's forecasts at each horizon, traded in their direction: the
   hedged return in bps after each signal's own round trip, with a t clustered by day;
-- the direction study: three views of the tree's direction, each judged as a return forecast,
+- the direction study: five views of the tree's direction, each judged as a return forecast,
   by each day's correlation with z and by its strongest 1% after their own cost:
   - the judge's lean, P(up) − P(down) beyond the round trip;
   - the rise and fall specialists' P(rise) − P(fall), before the judge;
-  - the old direction specialist's 2·P(up) − 1.
+  - the old direction specialist's 2·P(up) − 1;
+  - step 1b's two leans, 2·P − 1 of the head weighed by |z| and of the soft label's.
 
   The judge's lean has a margin, day by day, over the old direction, over rise − fall and over
-  the ridge's return; rise − fall has one over the old direction. Each row's round trip goes to
-  the judge, and the three views come from one forecast of the tree a chunk.
+  the ridge's return; rise − fall has one over the old direction; each of step 1b's leans has
+  one over the old direction and over the ridge's return. Each row's round trip goes to the
+  judge, and the five views come from one forecast of the tree a chunk.
 
 A specialist is ahead of its ruler at a horizon where its margin reaches a t of 2: in each day's
 correlation for the return and the direction, whose edge is so small that a forecast's own noise
@@ -440,16 +453,16 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
 ```
 
 - `smoke`: the first 30 random-walk days of each year and of the check quarter through every
-  step, timed; it shows no score. On the laptop it takes about 14 minutes.
-  - With the rise and fall specialists and the judge, it puts a full screen at about 96 minutes
-    if the first epoch is kept, so that two more are learned, and at 365 if all ten are learned
-    and kept; before them, 70 and 270.
-  - Each epoch of the five members on the rows before the quarter takes about 13.5 minutes, and
-    reading the quarter after it, in both ways, 5. Learning again on all the rows takes 15.5 an
-    epoch. The two new specialists add about a third to an epoch, as two more of the six
-    would.
-  - The ruler takes 5, the scales of the ensemble and of one tree 5.5, and the karne 12.5. The
-    GPU's peak is 2.6 GB.
+  step, timed; it shows no score. On the laptop it takes about 16 minutes.
+  - With step 1b's two heads, it puts a full screen at about 108 minutes if the first epoch is
+    kept, so that two more are learned, and at 415 if all ten are learned and kept; before
+    them, 96 and 365, and before the rise and fall specialists and the judge, 70 and 270.
+  - Each epoch of the five members on the rows before the quarter takes about 15.5 minutes, and
+    reading the quarter after it, in both ways, 5.5. Learning again on all the rows takes 18 an
+    epoch. Step 1b's two heads add about a sixth to an epoch; the rise and fall specialists
+    had added a third, as two more of the six would.
+  - The ruler takes 5, the scales of the ensemble and of one tree 6, and the karne 14.5, with
+    its two more views. The GPU's peak is 2.7 GB.
   - Before the judge, one tree took about a fifth of each of those: a screen of one tree was
     about 20 minutes. `SEEDS` sets how many members there are.
   - On the walks, before the judge, the ensemble's loss on the quarter, 3.6022, was below one
@@ -458,8 +471,9 @@ OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/screen.p
     stay at the rate of up.
 - `placebo`: the screen on random walks. No direction measure (each day's correlation of the
   return, the direction, QQQ's move and its direction, the tree's margins over the ruler in
-  them, and the strongest 1%; the judge's lean, its strongest 1% and its margin over the old
-  direction) may reach |t| 3 in any band. Losses are shown, not gated: a
+  them, and the strongest 1%; for each lean, the judge's and step 1b's two, its correlation, its
+  strongest 1% and its margin over the old direction: 126 checks) may reach |t| 3 in any band.
+  Losses are shown, not gated: a
   forecast's own noise adds to its loss every day, so on walks the ridge's Brier score is worse
   than the rate of up's by a steady margin. A walk keeps each minute's usual move and the beta,
   so how wild a row is can be known: size, worst, best and range are shown too.
@@ -477,12 +491,12 @@ the scales come from the tree of the epoch kept; that learning stops once two ep
 bring no new least, in either way; that each member it keeps is `tree.learning`'s with its own
 seed, bit for bit, in the way kept; that the ensemble forecasts its members' mean; that each
 tree's Brier score in the karne, the ensemble's and one tree's, is its own, pair by pair; that
-the screen's forecaster gives the judge's chances as `tree.forecast` does; and that the three
-views of the direction come from one forecast of the tree a chunk and are judged beside it as
-they would be alone. The tests learn ensembles of two, so that they run in seconds. Each change
-came with planted bugs, each caught: 103 with the scales (36 new and the 67 before them), 28
-with the average and the patience in `tree.py` and `screen.py`, 19 with the ensemble, and 38
-with the judge's screen. The tests that need PyTorch run in `data/llmenv`:
+the screen's forecaster gives the judge's and step 1b's chances as `tree.forecast` does; and that
+the five views of the direction come from one forecast of the tree a chunk and are judged beside
+it as they would be alone. The tests learn ensembles of two, so that they run in seconds. Each
+change came with planted bugs, each caught: 103 with the scales (36 new and the 67 before them),
+28 with the average and the patience in `tree.py` and `screen.py`, 19 with the ensemble, 38
+with the judge's screen, and 29 with step 1b: 14 in its heads and 15 in their screen. The tests that need PyTorch run in `data/llmenv`:
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_screen.py
@@ -539,6 +553,43 @@ minutes), the risk specialists and QQQ's direction, but forecast the return less
 minutes and beyond (t −2.0, −1.5 and −2.1). The first seed's averaged weights also forecast the
 return less well at 16-60 minutes than its weights as they stood on the second screen. Averaging
 members seldom lowers a correlation, so `members.py` takes the ensemble apart.
+
+The fourth screen, on 2-3 December 2026, judged step 1 of the direction study. The placebo
+passed all 90 of its checks. The quarter kept the first epoch and the averaged weights, as
+before, and the screen took 97 minutes. On 2018:
+- the judge's lean was behind the old direction at 28 horizons and ahead at none. Its margin was
+  −0.0031 at 1-5 minutes (t −5.0), −0.0022 at 6-15 (t −3.8) and −0.0015 at 16-30 (t −2.3), and
+  below zero in the longer bands too (t −1.1 to −1.8);
+- it was behind rise − fall, the two numbers it reads, at 27 horizons, every one from 1 to 27
+  minutes; and rise − fall was behind the old direction at 218 horizons and ahead at none;
+- each day's correlation with the return, in the six bands: the old direction's 0.0158, 0.0149,
+  0.0127, 0.0108, 0.0072 and −0.0053; rise − fall's 0.0152 to −0.0072; the judge's 0.0127,
+  0.0127, 0.0112, 0.0093, 0.0054 and −0.0068; the return specialist's 0.0181, 0.0181, 0.0161,
+  0.0141, 0.0117 and 0.0037;
+- nothing paid its own cost. The judge's strongest 1% lost less than the old direction's at 1-15
+  minutes (2.15 against 3.20 bps a signal at 1-5 minutes) and more from 16 minutes on. The old
+  direction's came nearest, losing 0.01 bps a signal at 61-120 minutes (t 0.0); it is the best
+  of 36 such numbers, six forecasters in six bands, so chance alone could bring one this close;
+- from 6 minutes on, each view of the direction lost less after its cost than the return
+  specialist's strongest 1% did.
+
+Learning rise, fall and the judge changed the eye they share. Against the third screen:
+- the return's correlation rose in every band: 0.0176 to 0.0181 at 1-5 minutes, 0.0141 to 0.0161
+  at 16-30, 0.0099 to 0.0117 at 61-120. From 16 minutes on it stayed below the second screen's;
+- its margin over the ridge grew in every band, and the direction's a little, to 120 minutes;
+- at 121-389 minutes, where each horizon's t lies near 2, fewer horizons were ahead (the return
+  41 against 85, the direction 1 against 64), while the band's mean margin barely moved (0.0087
+  to 0.0091 for the return, 0.0045 to 0.0043 for the direction);
+- in the return's correlation, the ensemble beat its first member at 41 horizons and was behind
+  at none (2 and 53 on the third screen).
+
+These are two runs' numbers side by side, not a paired test of one tree against the other, so
+how much of the change is noise is not known.
+
+Splitting the label at the round trip threw away the sign of every move smaller than the cost,
+and counted a move just beyond the cost like one fifty times beyond it; the old direction, which
+keeps every sign, was ahead. Hence step 1b of the direction study (`TECHNIQUES.md`): the old
+label, taught by the move's size.
 
 ## The members
 

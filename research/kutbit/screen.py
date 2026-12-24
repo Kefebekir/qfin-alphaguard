@@ -105,6 +105,8 @@ VALUES = ("z", "size", "worst", "best", "market_move", "market_size", "market_wo
 CHANCES = ("up", "market_up")
 # the rise and fall specialists' chances (tree.PAIR); the screen judges them from the next step
 PAIR = ("rise", "fall")
+# step 1b's two heads of the old label, up (tree.BY_SIZE), each a chance of up
+BY_SIZE = ("sized", "soft")
 # the parts of tree.loss the horizon KUTBITs answer for: they choose the tree's epochs, while
 # the market expert's are for information
 CHOSEN_BY = (
@@ -118,12 +120,20 @@ CHOSEN_BY = (
     "rise",
     "fall",
     "beyond",
+    "sized",
+    "soft",
 )
 # the judge's chances of up and of down beyond the round trip; flat's is what is left
 JUDGE_CHANCES = ("beyond_up", "beyond_down")
-# three views of the tree's direction, each judged as a return forecast: the judge's lean,
-# P(up) − P(down); the rise and fall pair's, P(rise) − P(fall); the old direction's, 2·P(up) − 1
-VIEWS = ("lean", "pair lean", "old lean")
+# views of the tree's direction, each judged as a return forecast. Step 1 of the direction
+# study: the judge's lean, P(up) − P(down); the rise and fall pair's, P(rise) − P(fall); the old
+# direction's, 2·P(up) − 1. Step 1b: the leans of the two heads taught by the move's size,
+# 2·P(sized) − 1 and 2·P(soft) − 1
+STEP1 = ("lean", "pair lean", "old lean")
+STEP1B = ("sized lean", "soft lean")
+VIEWS = STEP1 + STEP1B
+# each lean's margin over the old direction is part of the placebo's verdict
+LEANS = ("lean", *STEP1B)
 QQQ_COLUMNS = tuple(  # QQQ's move in each minute of the window
     minute * len(CHANNELS) + CHANNELS.index("market") for minute in range(WINDOW)
 )
@@ -586,7 +596,9 @@ def tree_forecaster(params, blind: bool = False, calibrate=None):
             out = forward_of(members, x, hs, cost)
             if calibrate is not None:
                 out = calibrate(out)
-        out = out | {c: torch.sigmoid(out[c]) for c in CHANCES + PAIR}
+        out = out | {
+            c: torch.sigmoid(out[c]) for c in CHANCES + PAIR + BY_SIZE if c in out
+        }
         if "beyond_up" in out:  # the judge's three chances, as tree.forecast gives them
             flat = torch.zeros_like(out["beyond_up"])
             three = torch.softmax(
@@ -671,11 +683,12 @@ def cached(forecaster):
 
 
 def views_of(forecaster) -> dict:
-    """Three views of a tree's direction, each a forecaster giving only `z`, so that the karne
-    judges it as it judges a return forecast: each day's correlation with the return, and its
+    """Views of a tree's direction, each a forecaster giving only `z`, so that the karne judges
+    it as it judges a return forecast: each day's correlation with the return, and its
     strongest 1% after their own cost. "lean", the judge's P(up) − P(down) beyond the round
     trip; "pair lean", the rise and fall specialists' P(rise) − P(fall); "old lean", the old
-    direction specialist's 2·P(up) − 1. `forecaster` gives chances; it should be cached."""
+    direction specialist's 2·P(up) − 1; "sized lean" and "soft lean", 2·P − 1 of the two heads
+    of step 1b. `forecaster` gives chances; it should be cached."""
 
     def view(lean):
         return lambda x, cost=None: {"z": lean(forecaster(x, cost))}
@@ -684,6 +697,8 @@ def views_of(forecaster) -> dict:
         "lean": view(lambda out: out["beyond_up"] - out["beyond_down"]),
         "pair lean": view(lambda out: out["rise"] - out["fall"]),
         "old lean": view(lambda out: 2 * out["up"] - 1),
+        "sized lean": view(lambda out: 2 * out["sized"] - 1),
+        "soft lean": view(lambda out: 2 * out["soft"] - 1),
     }
 
 
@@ -1318,9 +1333,9 @@ def verdict(karne: dict) -> dict:
     any band. For the tree and the ruler: each day's correlation with what came of the return,
     the direction, QQQ's move and QQQ's direction; the strongest 1%'s return after their cost,
     on the earning side. And the tree's margins over the ruler in the return's and the
-    direction's correlation. Where the record has the direction study's views: the judge's
-    lean, its correlation with the return and its strongest 1%, and its margin over the old
-    direction. A t that is not a number has not reached.
+    direction's correlation. For each lean of the direction study the record has (LEANS: the
+    judge's, and step 1b's two): its correlation with the return, its strongest 1%, and its
+    margin over the old direction. A t that is not a number has not reached.
 
     A loss is not asked: a forecast's own noise adds to its loss every day, so a noisier
     forecaster loses to a quieter one by a steady margin even where nothing can be known."""
@@ -1343,19 +1358,21 @@ def verdict(karne: dict) -> dict:
     for spec in ("z", "up"):
         for band, found in zip(BANDS, m["tree over ruler"][spec]["bands"], strict=True):
             checks.append((f"tree over ruler, {spec}, {label(band)}", found["t"], 2))
-    if "lean" in f:
-        for band, found in zip(BANDS, f["lean"]["z"]["corr_bands"], strict=True):
+    for lean in LEANS:
+        if lean not in f:
+            continue
+        for band, found in zip(BANDS, f[lean]["z"]["corr_bands"], strict=True):
             checks.append(
-                (f"lean, each day's correlation, {label(band)}", found["t"], 2)
+                (f"{lean}, each day's correlation, {label(band)}", found["t"], 2)
             )
-        for band, found in zip(BANDS, f["lean"]["strongest"]["bands"], strict=True):
+        for band, found in zip(BANDS, f[lean]["strongest"]["bands"], strict=True):
             checks.append(
-                (f"lean, the strongest 1% after cost, {label(band)}", found["t"], 1)
+                (f"{lean}, the strongest 1% after cost, {label(band)}", found["t"], 1)
             )
         for band, found in zip(
-            BANDS, m["lean over old lean"]["z"]["bands"], strict=True
+            BANDS, m[f"{lean} over old lean"]["z"]["bands"], strict=True
         ):
-            checks.append((f"lean over old lean, {label(band)}", found["t"], 2))
+            checks.append((f"{lean} over old lean, {label(band)}", found["t"], 2))
     finite = [c for c in checks if c[1] is not None and math.isfinite(c[1])]
     reached = [c for c in finite if (abs(c[1]) if c[2] == 2 else c[1]) >= PLACEBO_T]
     largest = max(finite, key=lambda c: abs(c[1]), default=("none", math.nan, 2))
@@ -1496,6 +1513,12 @@ def screened(
                 ("lean", "pair lean"),
                 ("lean", "ruler"),
                 ("pair lean", "old lean"),
+                # step 1b: each head taught by the move's size against the old direction
+                # and the ridge's return
+                ("sized lean", "old lean"),
+                ("soft lean", "old lean"),
+                ("sized lean", "ruler"),
+                ("soft lean", "ruler"),
             ],
         ),
         "timing": timing,
@@ -1832,9 +1855,11 @@ def x_of(h: float, width: float) -> float:
     return width * math.log(h) / math.log(MOST + 0.5)
 
 
-def strip_svg(margins: dict, specs, title: str) -> str:
+def strip_svg(margins: dict, specs, title: str, names: dict | None = None) -> str:
     """A row a specialist, a cell a horizon, coloured by the margin's t: blue where the first
-    beats the second at a t of PROOF, red where it loses, grey between."""
+    beats the second at a t of PROOF, red where it loses, grey between. Each row is named by
+    `names`, NAMES unless given."""
+    names = NAMES if names is None else names
     width, row, left = 760.0, 22, 190
     rows = [s for s in specs if s in margins]
     height = row * len(rows) + 28
@@ -1847,7 +1872,7 @@ def strip_svg(margins: dict, specs, title: str) -> str:
     for i, spec in enumerate(rows):
         m, y = margins[spec], i * row
         parts.append(
-            f'<text x="{left - 8}" y="{y + 15}" text-anchor=end>{html.escape(NAMES[spec])}</text>'
+            f'<text x="{left - 8}" y="{y + 15}" text-anchor=end>{html.escape(names[spec])}</text>'
         )
         for j in range(MOST):
             h, t, mean = j + 1, m["t"][j], m["mean"][j]
@@ -1866,7 +1891,7 @@ def strip_svg(margins: dict, specs, title: str) -> str:
             else:
                 colour = "var(--even)"
             tip = (
-                f"KUTBIT-{h}, {NAMES[spec]}|margin {signed(mean, 4)}, t {signed(t, 1)}"
+                f"KUTBIT-{h}, {names[spec]}|margin {signed(mean, 4)}, t {signed(t, 1)}"
             )
             parts.append(
                 f'<rect class=cell x="{x0:.2f}" y="{y + 2}" width="{max(x1 - x0, 0.6):.2f}" '
@@ -1988,7 +2013,7 @@ def check_lines(found: dict) -> tuple[dict, tuple[int, str]]:
     return lines, (found["epochs"], WAY_NAMES["last"])
 
 
-# the direction study's comparisons, as the page names them
+# the direction study's comparisons, as the page names them: step 1's
 VIEW_PAIRS = {
     "lean over old lean": "the judge against the old direction",
     "lean over pair lean": "the judge against rise and fall without it",
@@ -2002,18 +2027,34 @@ VIEW_NAMES = {
     "tree": "the return specialist",
     "ruler": "the ridge's return",
 }
+# and step 1b's
+STEP1B_PAIRS = {
+    "sized lean over old lean": "weighed by the move's size, against the old direction",
+    "soft lean over old lean": "the soft label, against the old direction",
+    "sized lean over ruler": "weighed by the move's size, against the ridge's return",
+    "soft lean over ruler": "the soft label, against the ridge's return",
+}
+STEP1B_NAMES = {
+    "sized lean": "weighed by the move's size",
+    "soft lean": "the soft label Φ(z)",
+    "old lean": "the old direction",
+    "tree": "the return specialist",
+    "ruler": "the ridge's return",
+}
 
 
-def views_table(karne: dict) -> str:
+def views_table(
+    karne: dict, pairs: dict | None = None, names: dict | None = None
+) -> str:
     """The direction study's views: each pair's margin in each band, with how many horizons it
     is ahead at, neither and behind; then each view's correlation with the return, day by
-    day."""
+    day. Step 1's pairs and views unless given others."""
     head = ["", "ahead", "neither", "behind", *(label(b) for b in BANDS)]
     rows = []
-    for key, name in VIEW_PAIRS.items():
+    for key, name in (VIEW_PAIRS if pairs is None else pairs).items():
         m = karne["margins"][key]["z"]
         rows.append([name, *counted(m), *(with_t(b) for b in m["bands"])])
-    for key, name in VIEW_NAMES.items():
+    for key, name in (VIEW_NAMES if names is None else names).items():
         bands = karne["forecasters"][key]["z"]["corr_bands"]
         rows.append([f"{name}: its correlation", "", "", "", *map(with_t, bands)])
     return costs.table_html(head, rows, numeric_from=1)
@@ -2258,7 +2299,31 @@ def screen_section(record: dict, title: str) -> list[str]:
             ),
             views_table(k),
             "<p class=note>Their strongest 1%, after their own cost:</p>",
-            strongest_table(k, [*VIEWS, "tree", "ruler"]),
+            strongest_table(k, [*STEP1, "tree", "ruler"]),
+        ]
+    if "sized lean over old lean" in k["margins"]:  # the direction study, step 1b
+        study += [
+            "<h3>The direction study, step 1b: the old direction taught by the move's size</h3>",
+            (
+                "<p class=note>Two heads learn the old label, up, by the move's size: one "
+                "weighs each pair's cross-entropy by |z|, so its lean, 2·P − 1, tends to "
+                "E[z] / E|z|; the other learns the soft label Φ(z), the chance that the drift "
+                "was up given the move. Each lean is judged as a return forecast against the "
+                "old direction's 2·P(up) − 1, by each day's correlation with the return. A "
+                f"margin counts where it reaches a t of {PROOF:g}.</p>"
+            ),
+            strip_svg(
+                {
+                    "sized": k["margins"]["sized lean over old lean"]["z"],
+                    "soft": k["margins"]["soft lean over old lean"]["z"],
+                },
+                ("sized", "soft"),
+                "step 1b's leans against the old direction",
+                {"sized": "weighed by the move's size", "soft": "the soft label Φ(z)"},
+            ),
+            views_table(k, STEP1B_PAIRS, STEP1B_NAMES),
+            "<p class=note>Their strongest 1%, after their own cost:</p>",
+            strongest_table(k, [*STEP1B, "old lean", "tree", "ruler"]),
         ]
     alone = []
     if "tree over one tree" in k["margins"]:  # what the seeds add

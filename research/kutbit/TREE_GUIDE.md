@@ -167,6 +167,36 @@ their ruler.
 - The new parts are drawn after the rest of the tree, so a seed draws the old parts as before:
   6,710 numbers more, 344,769 in all.
 
+### The direction taught by the move's size (`BY_SIZE`)
+
+Step 1b of the direction study (6 December 2026). The rise and fall labels threw away the sign
+of every move smaller than the round trip, and counted a move just beyond it like one fifty
+times beyond. On the fourth screen the judge's lean was behind the old direction at 28 horizons
+and ahead at none. Step 1b keeps the old label, up, and teaches it by the move's size, in two
+heads of their own beside the old direction specialist:
+
+- **`sized`** learns up with each pair's cross-entropy counted as much as its move, |z|: a move
+  of 5 pulls fifty times as hard as one of 0.1. The chance that makes this loss smallest is
+  E[z⁺] / E|z|, so its lean, twice the chance less one, is E[z] / E|z|: the mean move over the
+  mean size.
+- **`soft`** learns, in place of a hard 0 or 1, Φ(z) (`normal_chance`): the chance that the
+  drift was up, given a move z that is a drift plus a usual move's noise, with nothing known
+  of the drift before. A move of 0.1 says 54%, a move of 1 says 84%, and a move of 2 or more
+  pulls nearly as a sure label does, never harder. Its chance is E[Φ(z)], nearer one half than
+  the rate of up.
+- Why these two: a label of 0 or 1 keeps 0.80 of a small drift's signal against its noise,
+  measured against the move itself; the soft label keeps 0.98. On the fourth screen the return
+  specialist, which learns the move itself, had a higher correlation with the return than the
+  old direction's lean in every band.
+- Each is a specialist of one output, built as the six are (`specialist`): its own hidden layer
+  over the state, and the straight path read as the horizon's identity says. Neither sees the
+  round trip, and neither hears the others.
+- Why not GCE, the noise-robust loss first offered: its slope is the cross-entropy's times
+  p^q, and with the chances between 0.45 and 0.55 and q = 0.7 that factor stays between 0.57
+  and 0.66, so here GCE would be a scaled cross-entropy. It waits in step 3 (`TECHNIQUES.md`).
+- They are drawn after the judge, so a seed draws the rest of the tree as before: two heads
+  of 3,137 numbers, 351,043 in all.
+
 ## Step 5: the loss (`softplus`, `cross_entropy`, `pinball`, `loss`)
 
 Each target's loss is averaged over the pairs of a row and a horizon whose KUTBIT is awake:
@@ -178,6 +208,8 @@ Each target's loss is averaged over the pairs of a row and a horizon whose KUTBI
 | `low`, `high` | pinball at 0.1 and 0.9, against `z` | `z`'s 10% and 90% |
 | `rise`, `fall` | cross-entropy, against the rise and the fall targets | the true chances |
 | `beyond` (the judge) | three-way cross-entropy, log(1 + e^up + e^down) less the log-odds of what came | the true chances of up, flat and down |
+| `sized` | cross-entropy of up, each pair's counted \|z\| times | E[z⁺] / E\|z\|: a lean of E[z] / E\|z\| |
+| `soft` | cross-entropy against Φ(z) | E[Φ(z)] |
 
 - **Pinball.** For a miss of the target less the forecast, the loss is q × miss when the target
   is above and (q − 1) × miss when it is below. At q = 0.1, a target below the forecast costs
@@ -195,8 +227,13 @@ Each target's loss is averaged over the pairs of a row and a horizon whose KUTBI
   both, and a planted bug of that kind is caught.
 - PyTorch's derivatives of the whole loss are checked against small differences, on a small tree
   in double precision, the judge and the moderator included.
-- The rise, fall and judge parts are left out where their outputs are missing, as for the
-  screen's ridge ruler, which forecasts none of them.
+- **A soft label's loss never reaches zero.** The cross-entropy against a y between 0 and 1 is
+  smallest where σ(l) = y, and there it is y's own entropy. `normal_chance` writes Φ(z) as
+  ½·erfc(−z/√2), which stays exact far below zero. A test draws drifts evenly and adds a usual
+  move's noise: of the moves near z, the share whose drift was up is Φ(z). Another checks that
+  each new loss's slope is zero at the chance it claims, and pulls back on either side.
+- The rise, fall, judge, `sized` and `soft` parts are left out where their outputs are missing,
+  as for the screen's ridge ruler, which forecasts none of them.
 
 Tests: `-k step5`.
 
@@ -290,11 +327,20 @@ are bends no straight line sees, −|x1| and |x2|. On fresh rows, over four seed
 - `size`: it follows how wild the row is (0.65-0.96), but the bend |x0| of the edge only in part
   (0.26-0.63): the eye it sees through is shaped by the other specialists, as above.
 - the market expert: 0.995-0.997.
+- step 1b's heads, whose true chances follow from the planted normal moves: `soft` within
+  0.026-0.042 of its own on average, and its lean follows the edge at 0.967-0.981; `sized`
+  within 0.069-0.078, and 0.920-0.953; the old direction within 0.064-0.076, and 0.942-0.967.
+  Weighing each pair by its move costs `sized` some of its rows' worth, as the soft label
+  gains. Where the edge over the spread is between 0.25 and 1 in size, `sized` was surer than
+  up's true chance by 0.040-0.083 and `soft` less sure by 0.076-0.097, as their losses say
+  (0.085 and 0.094); the old direction, by −0.012 to +0.022. A test checks each, so a head
+  that learned the plain label would fail.
 
 ## Step 8: the forecast, once learned (`forecast`)
 
-The same as step 4, without keeping what a gradient would need, and the chances of up as
-chances, σ(logit), from 0 to 1. The harness will forecast unseen days at every horizon with it.
+The same as step 4, without keeping what a gradient would need, and the chances as chances,
+σ(logit), from 0 to 1: of up, of QQQ's up, of a rise, of a fall, and step 1b's two of up. The
+harness will forecast unseen days at every horizon with it.
 
 Tests: `-k step8`.
 
@@ -326,6 +372,8 @@ eye reads the inputs once, and each horizon reads it through its own identity, s
 think alike and far ones may not. Six specialists each answer one question: up or down, how
 much, how big, how bad on the way, how good on the way, and in what range. Two more ask whether
 the move will pay its round trip upward or downward, hearing each other as a moderator decides,
-and a judge above them weighs the two with the round trip. A small market expert watches only
+and a judge above them weighs the two with the round trip. Two more learn the old up or down
+by the move's size: one counts each move as much as it moved, the other learns how sure each
+move makes it that the drift was up. A small market expert watches only
 QQQ. Every part starts at zero, learns only where its KUTBIT is awake, and is
 written by hand, down to Adam and to the slope of a softplus at zero.

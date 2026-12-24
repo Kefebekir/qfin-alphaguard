@@ -24,8 +24,12 @@ step by step.
   They are not independent: a moderator sets, at each row and horizon, how much each hears the
   other's hidden layer (a cross-stitch). Above them a judge reads both and the row's round trip
   and gives the chances of up, flat and down, which add up to one.
+- Two more heads (step 1b, 6 December 2026) learn the old direction's label, taught by the
+  move's size: `sized` counts each pair's cross-entropy as much as its move, |z|; `soft` learns,
+  in place of a hard up or down, the chance that the drift was up given the move, Φ(z).
 - Every output starts at zero, so a new tree forecasts nothing: a chance of up of one half, a
-  `z` of zero; chances of a rise and a fall of one half, and the judge's thirds.
+  `z` of zero; chances of a rise and a fall of one half, the judge's thirds, and halves for the
+  two heads of step 1b.
 - Each target is learned only where its KUTBIT is awake, with a minute h before the close: the
   chances by the cross-entropy, the values by the square error and the range by the pinball
   loss, all written here, as Adam is.
@@ -91,6 +95,9 @@ MARKET_SPECIALISTS = {
 }
 # the rise and fall specialists: whether the move pays its own round trip upward, or downward
 PAIR = ("rise", "fall")
+# step 1b's heads, both of the old label, up: "sized" weighs each pair by its move, |z|; "soft"
+# learns the soft label Φ(z)
+BY_SIZE = ("sized", "soft")
 
 
 def widths(who: str) -> tuple[int, int, int, int, int]:
@@ -170,6 +177,15 @@ def init(generator, device) -> dict:
         "kutbit.judge.out": zeros(JUDGE, 2),
         "kutbit.judge.out_bias": zeros(2),
     }
+    # and step 1b's heads after the judge, for the same reason: each a specialist of one output
+    for name in BY_SIZE:
+        params |= {
+            f"kutbit.{name}.hidden": drawn(state, special, 2),
+            f"kutbit.{name}.hidden_bias": zeros(special),
+            f"kutbit.{name}.out": zeros(special, 1),
+            f"kutbit.{name}.out_bias": zeros(1),
+            f"kutbit.{name}.read": zeros(identity, line),
+        }
     return {name: p.requires_grad_() for name, p in params.items()}
 
 
@@ -269,10 +285,10 @@ def judged(params: dict, rise, fall, cost, u) -> tuple:
 
 def forward(params: dict, x: torch.Tensor, horizons, cost=None) -> dict:
     """Every forecast at each row of `x` [rows, 971] and each of `horizons`, [rows, horizons]
-    apiece: `up`, `market_up`, `rise` and `fall` as logits, `size` and `market_size` through a
-    softplus, and the range as `low` and `high`, its 10% and 90%. Given each row's round trip
-    `cost` [rows] in bps, also the judge's `beyond_up` and `beyond_down`, the log-odds of up
-    and of down against flat."""
+    apiece: `up`, `market_up`, `rise`, `fall`, `sized` and `soft` as logits, `size` and
+    `market_size` through a softplus, and the range as `low` and `high`, its 10% and 90%. Given
+    each row's round trip `cost` [rows] in bps, also the judge's `beyond_up` and
+    `beyond_down`, the log-odds of up and of down against flat."""
     horizons = torch.as_tensor(horizons).reshape(-1).tolist()
     if min(horizons) < 1:
         raise ValueError("a horizon is at least one minute")
@@ -290,6 +306,12 @@ def forward(params: dict, x: torch.Tensor, horizons, cost=None) -> dict:
                 raw[output] = found[:, :, i]
         if who == "kutbit":
             raw |= rise_and_fall(params, state, straight, u)
+            for (
+                name
+            ) in BY_SIZE:  # each reads the state as the six do, with no round trip
+                raw[name] = specialist(params, f"kutbit.{name}", state, straight, u, 1)[
+                    :, :, 0
+                ]
             if cost is not None:
                 raw["beyond_up"], raw["beyond_down"] = judged(
                     params, raw["rise"], raw["fall"], cost, u
@@ -315,9 +337,19 @@ def softplus(x: torch.Tensor) -> torch.Tensor:
 
 
 def cross_entropy(logit: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """The cross-entropy of a chance given as a logit l, against y of 0 or 1:
-    −y·log σ(l) − (1 − y)·log(1 − σ(l)), which is softplus(l) − l·y."""
+    """The cross-entropy of a chance given as a logit l, against y from 0 to 1:
+    −y·log σ(l) − (1 − y)·log(1 − σ(l)), which is softplus(l) − l·y. Its slope is σ(l) − y, so
+    the chance that makes it smallest is y itself; for a soft label between 0 and 1 its least
+    is y's own entropy, not zero."""
     return softplus(logit) - logit * y
+
+
+def normal_chance(z: torch.Tensor) -> torch.Tensor:
+    """Φ(z), the standard normal's chance below z, as ½·erfc(−z/√2), which stays exact far
+    below zero. For a move z that is a drift plus a usual move's noise, with nothing known of
+    the drift before it, Φ(z) is the chance that the drift was up: one half after no move, 54%
+    after a move of 0.1, 84% after one of 1."""
+    return 0.5 * torch.erfc(-z / math.sqrt(2))
 
 
 def three_way(up, down, rise, fall) -> torch.Tensor:
@@ -370,6 +402,15 @@ def loss(out: dict, targets: dict) -> tuple:
     for name in PAIR:  # the ruler of the screen forecasts no rise and no fall
         if name in out:
             parts[name] = mean(cross_entropy(out[name], target(name)))
+    # step 1b, of the old label: a pair counts as much as its move, so the chance that makes
+    # this smallest is E[z⁺] / E|z|, and its lean, twice it less one, E[z] / E|z|
+    if "sized" in out:
+        parts["sized"] = mean(
+            target("z").abs() * cross_entropy(out["sized"], target("up"))
+        )
+    # and against the chance that the drift was up, given the move: its least at E[Φ(z)]
+    if "soft" in out:
+        parts["soft"] = mean(cross_entropy(out["soft"], normal_chance(target("z"))))
     if "beyond_up" in out:
         parts["beyond"] = mean(
             three_way(
@@ -498,12 +539,13 @@ def learn(feed, decay: float, seed: int, epochs: int, after_epoch) -> dict:
 
 def forecast(params: dict, x: torch.Tensor, horizons, cost=None) -> dict:
     """The forecasts of `x` at `horizons`, without keeping what a gradient would need, and the
-    chances as chances, from 0 to 1: of up, of QQQ's up, of a rise and of a fall; and, given
-    each row's round trip, the judge's chances of up and of down, beside flat's."""
+    chances as chances, from 0 to 1: of up, of QQQ's up, of a rise, of a fall, and step 1b's
+    two of up; and, given each row's round trip, the judge's chances of up and of down, beside
+    flat's."""
     with torch.no_grad():
         out = forward(params, x, horizons, cost)
     found = out | {
-        c: torch.sigmoid(out[c]) for c in ("up", "market_up", "rise", "fall")
+        c: torch.sigmoid(out[c]) for c in ("up", "market_up", *PAIR, *BY_SIZE)
     }
     if "beyond_up" in out:
         flat = torch.zeros_like(out["beyond_up"])
