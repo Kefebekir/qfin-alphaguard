@@ -46,7 +46,10 @@
     the session before the ex-date;
   - a spin-off is stored as a split, as EODHD stored GE's of April 2024. Its ratio is the
     fall in Alpaca's spin-off adjustment across the ex-date. Spin-offs of warrants, which
-    Alpaca does not adjust for, are left out.
+    Alpaca does not adjust for, are left out. Where Alpaca's ratio is not above one, which
+    no spin-off can give, it is reckoned from the two companies' closes on the ex-date:
+    one plus the new shares a share times the new company's close, over the parent's close
+    (amended 19 December 2026, below).
 - **Why not Alpaca's adjusted prices:** Alpaca rounds them to the cent. On a 10 USD stock
   that makes the dividend factor jitter by up to 0.05% a day. `corporate.py` would read each
   jitter above 0.01% as a dividend, and the backtest would pay out dividends that never were.
@@ -105,3 +108,13 @@ The largest gaps:
   job is e-mailed (`infra/aws/LIVE.md`, step 9), and the nightly task has 2 GB of memory,
   since continuing the history peaked at 906 MB of 1 GB in a test under Fargate's CPU quota.
 - **Renewing EODHD would not undo this.** The frozen file would be continued the same way.
+- **Alpaca's spin-off adjustment can be wrong** (amended 19 December 2026). Before
+  International Paper's spin-off of 0.359357 SMDS shares on 7 December 2026, Alpaca's
+  adjusted closes were below zero (−42.73 for a traded 32.73), a ratio of −0.77, which a
+  split refuses. The nightly job stopped on it every night from 8 to 19 December, and the
+  stored prices stayed at 4 December's. Such a ratio is now reckoned from the closes: 1.098
+  for International Paper, so its ex-date return, +7.5%, is that of a holder who kept the
+  SMDS shares to the close; the nightly log warns of it. A wrong ratio that is above one is
+  still taken: for Western Digital's spin-off of Sandisk in February 2025, before the
+  continuation, Alpaca's adjustment implies 65.69 USD a Sandisk share, which traded at 46-53
+  USD on its first day.

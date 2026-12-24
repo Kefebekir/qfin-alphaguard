@@ -604,3 +604,70 @@ def test_alpaca_s_actions_become_splits_and_dividends_and_a_spin_off_a_split():
     assert found[2].ratio == pytest.approx(2.0)
     spin_offs = [c for c in alpaca.calls if c[0] == "bars" and c[4] == "spin-off"]
     assert [c[1] for c in spin_offs] == [("AAA", "BRK.B")]
+
+
+def ip_s_spin_off(alpaca_before: float, spun_bars: bool = True) -> FakeAlpaca:
+    """International Paper's spin-off of 0.359357 shares of SMDS on 7 December 2026, as
+    AAA's on NOV[8]: its bars as traded, Alpaca's closes adjusted for the spin-off, and
+    the new company's bars from the ex-date, opens and closes as they were. The rate
+    comes as 0.718714 new shares for every 2, to check that it is a rate a share."""
+    raw = new_bars("AAA", NOV[7:10], [32.73, 32.05, 30.75]).with_columns(
+        pl.Series("open", [32.57, 31.98, 32.0])
+    )
+    if spun_bars:
+        smds = new_bars("SMDS", NOV[8:10], [8.74, 9.25])
+        raw = pl.concat([raw, smds.with_columns(pl.Series("open", [9.62, 9.09]))])
+    spun = new_bars("AAA", NOV[7:10], [alpaca_before, 32.05, 30.75])
+    action = {
+        "kind": "spin_offs",
+        "symbol": "AAA",
+        "ex_date": NOV[8].isoformat(),
+        "new_symbol": "SMDS",
+        "new_rate": 0.718714,
+        "source_rate": 2,
+    }
+    return FakeAlpaca(raw, [action], spun)
+
+
+# Alpaca's adjusted close before the ex-date: below zero, as it was for International
+# Paper (-42.73 for 32.73), or above the close, which no spin-off can do
+@pytest.mark.parametrize("alpaca_before", [-42.73, 40.0])
+def test_a_spin_off_alpaca_adjusts_wrongly_is_reckoned_from_the_closes(
+    alpaca_before, capsys
+):
+    stored = stored_bars("AAA", NOV[:7], [32.0] * 7)
+    alpaca = ip_s_spin_off(alpaca_before)
+
+    out = continue_prices(stored, alpaca, HISTORY, NOV[-1], at(NOV[9], 22, 0))
+
+    (split,) = corporate_actions(out)
+    assert (type(split).__name__, split.ticker, split.day) == ("Split", "AAA", NOV[8])
+    # one plus 0.359357 new shares at their close of 8.74, over the parent's 32.05
+    assert split.ratio == pytest.approx(1 + 0.359357 * 8.74 / 32.05, rel=1e-12)
+    # so the ex-date's return is that of a holder who kept the new shares to the close
+    closes = of(out, "AAA", "close")
+    held = (32.05 + 0.359357 * 8.74) / 32.73
+    assert closes[8] / closes[7] == pytest.approx(held, rel=1e-12)
+    assert closes[9] / closes[8] == pytest.approx(30.75 / 32.05, rel=1e-12)
+    asked = [c for c in alpaca.calls if c[0] == "bars" and c[1] == ("SMDS",)]
+    assert [(c[2], c[4]) for c in asked] == [(NOV[8], "raw")]
+    assert "[warning] spin_off: Alpaca's ratio for AAA" in capsys.readouterr().out
+
+
+def test_a_spin_off_alpaca_adjusts_well_is_taken_as_it_is():
+    stored = stored_bars("AAA", NOV[:7], [32.0] * 7)
+    alpaca = ip_s_spin_off(29.0)  # a fall of 29.0 / 32.73 across the ex-date
+
+    out = continue_prices(stored, alpaca, HISTORY, NOV[-1], at(NOV[9], 22, 0))
+
+    (split,) = corporate_actions(out)
+    assert split.ratio == pytest.approx(32.73 / 29.0, rel=1e-12)
+    assert not [c for c in alpaca.calls if c[0] == "bars" and c[1] == ("SMDS",)]
+
+
+def test_a_spin_off_that_cannot_be_reckoned_stops_the_continuation():
+    stored = stored_bars("AAA", NOV[:7], [32.0] * 7)
+    alpaca = ip_s_spin_off(-42.73, spun_bars=False)  # the new company has no bar
+
+    with pytest.raises(ValueError, match="SMDS has no bar that day to reckon it from"):
+        continue_prices(stored, alpaca, HISTORY, NOV[-1], at(NOV[9], 22, 0))
