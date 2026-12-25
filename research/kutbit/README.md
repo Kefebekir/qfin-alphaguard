@@ -26,8 +26,8 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | Variant 3: the skill test's ridge with one more channel, the move apart from QQQ of the instrument's sector ETF a minute before, matched on 2016-2018 | rules: decision 0028; the match and the channel: `sector_data.py` → `data/kutbit/sector/` | run on 27 November with `sector_harness.py` → `data/kutbit/sector/sector.html`: the placebo passed; on 2020-2021 the sector helps at 1-15 minutes but not at 15-60 (a margin of −0.00008, t −0.07), so it failed gate 2, and its strongest 1% did not pay their own cost (0028's result) |
 | The curve's targets: every row's move, and the path to it, to any minute ahead, for the KUTBIT tree | `curve_data.py` → `data/kutbit/curve/` | built and checked; Efe builds it once; the tree's feed reads it |
 | The tree's feed: each row's inputs and round trip, and at every horizon the targets of the specialists and the market expert, a rise and a fall beyond the round trip included, gathered on the GPU | `tree_data.py` | built and checked; the tree learns from it |
-| The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, a rise and a fall specialist who talk and a judge above them, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80%, and its judge's lean follows a planted edge |
-| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run four times on 1-3 December. The third, an ensemble of five seeds with its chances scaled: the size, the worst and best moments and the range beat their ridges at 366-383 of 389 horizons, the direction at 176 and the return at 192; its chances were no longer too sure. The fourth judged the rise and fall specialists' judge: its lean was behind the old direction at 28 horizons and ahead at none, though learning them raised the return's correlation in every band. Nothing has paid its own cost. Its next run judges the direction taught by the move's size |
+| The tree: a horizon KUTBIT for every minute ahead to the close, each with six specialists, a rise and a fall specialist who talk and a judge above them, two heads taught the direction by the move's size, one of which, `sized`, is the tree's direction since the fifth screen, and a market expert for QQQ, in one network | `tree.py`, step by step in `TREE_GUIDE.md`, checked by `tests/test_kutbit_tree.py` | written; on planted rows it learns each horizon's own edge, calibrated chances and a range that holds 80%, and its judge's lean follows a planted edge |
+| The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run five times, on 1-3 and 25 December. The third, an ensemble of five seeds with its chances scaled: the size, the worst and best moments and the range beat their ridges at 366-383 of 389 horizons, the direction at 176 and the return at 192; its chances were no longer too sure. The fourth judged the rise and fall specialists' judge: its lean was behind the old direction at 28 horizons and ahead at none, though learning them raised the return's correlation in every band. The fifth judged the direction taught by the move's size: both heads were ahead of the old direction, `sized` at 26 horizons and `soft` at 16, and behind it at none, on weak evidence. Nothing has paid its own cost |
 | The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
 | The members: each member of the screen's ensemble judged alone on 2018 beside it, a diagnostic | `members.py` → `data/kutbit/screen/members.html` | run on 2 December: the first seed was the best of the five in the return's correlation in every band, and the ensemble beat the members' mean in every band; the first seed was lucky, and the ensemble is the fairer picture |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
@@ -355,7 +355,8 @@ two heads of one output each beside the old direction specialist, built as the s
   a move of 0.1, 84% after a move of 1.
 
 Neither sees the round trip. GCE, the noise-robust loss first offered, would be a scaled
-cross-entropy with the chances between 0.45 and 0.55, so it waits in step 3.
+cross-entropy with the chances between 0.45 and 0.55, so it waits in step 3. Since the fifth
+screen (25 December 2026) `sized` is the tree's direction, and the old direction its ruler.
 
 A new tree forecasts nothing. It learns only where a KUTBIT is awake, by the cross-entropy for
 the chances, a three-way cross-entropy for the judge, the square error for the values and the
@@ -590,6 +591,53 @@ Splitting the label at the round trip threw away the sign of every move smaller 
 and counted a move just beyond the cost like one fifty times beyond it; the old direction, which
 keeps every sign, was ahead. Hence step 1b of the direction study (`TECHNIQUES.md`): the old
 label, taught by the move's size.
+
+The fifth screen, on 25 December 2026, judged step 1b of the direction study. The placebo passed
+all 126 of its checks. The quarter kept the first epoch and the averaged weights, as before, and
+the screen took 110 minutes. On 2018:
+- both heads were ahead of the old direction and behind it nowhere: `sized` at 26 horizons (1-7,
+  11-16 and 371-383 minutes) and `soft` at 16 (4-12 and 373-379). In the six bands, `sized`'s
+  margin was 0.0010 (t 2.7), 0.0017 (t 2.1), 0.0019 (t 1.6), 0.0022 (t 1.3), 0.0021 (t 0.9) and
+  0.0061 (t 1.6); `soft`'s 0.0007 (t 2.0), 0.0013 (t 2.2), 0.0010 (t 1.3), 0.0009 (t 0.8),
+  0.0012 (t 0.8) and 0.0029 (t 1.3);
+- each day's correlation with the return, in the six bands: `sized`'s 0.0169, 0.0162, 0.0145,
+  0.0129, 0.0094 and 0.0013; `soft`'s 0.0166, 0.0158, 0.0136, 0.0115, 0.0085 and −0.0018; the
+  old direction's 0.0158, 0.0145, 0.0125, 0.0106, 0.0073 and −0.0047; and the return
+  specialist's, still the highest in every band, 0.0173, 0.0170, 0.0151, 0.0133, 0.0106 and
+  0.0037;
+- against the ridge's return, `sized` was ahead at 94 horizons (2-95) and `soft` at 91 (3-93),
+  each behind at one minute only;
+- the judge's lean was behind the old direction again, now at 114 horizons, and rise − fall at
+  229; neither was ahead at any;
+- nothing paid its own cost: at no horizon did a forecaster's strongest 1% earn with a t of 2.
+  `sized`'s lost 2.53, 1.51, 0.95 and 0.71 bps a signal in the four bands to 60 minutes. Beyond
+  them it earned 0.66 at 61-120 minutes and 1.27 at 121-389 (t 0.3 each), and the old
+  direction's 0.43 at 61-120 (t 0.2). These are the first bands above zero on any screen, but
+  they are three of 48 such numbers, and none can be told apart from zero.
+
+The evidence that the two heads are better is weak:
+- on the placebo's random walks, where nothing can be known, `sized` led the old direction too,
+  by 0.0008 to 0.0014 in the first three bands (t 1.5, 1.9 and 1.7). At 6-30 minutes its lead on
+  2018 is not much larger;
+- its best margin, a t of 2.7 at 1-5 minutes, is one of twelve looks, two heads in six bands.
+  Counting them, chance alone would bring one as large up to one time in ten;
+- this was the fifth screen on 2018, and `members.py` has read that year too.
+
+From here on `sized` is the tree's direction, with the old direction beside it as its ruler. Its
+correlation is above both `soft`'s and the old direction's in every band, it is behind the old
+direction nowhere, and it needs no new part. The choice was made on 2018 itself, so 2018 can no
+longer prove it: only years the tree has not read can.
+
+Against the fourth screen, two runs side by side and not a paired test:
+- the return's correlation fell a little in every band to 120 minutes (0.0181 to 0.0173 at 1-5
+  minutes, 0.0161 to 0.0151 at 16-30, 0.0117 to 0.0106 at 61-120), and it was ahead of its ridge
+  at 136 horizons instead of 148;
+- the direction was ahead of its ridge at 125 horizons instead of 115, and the size, the worst
+  and best moments and the range at 365-382, as before (361-382).
+
+Changing how the direction is taught moved it a little and did not close the gap to its cost.
+Next is step 2 of the direction study: small experts that each see a part of the same inputs,
+with a router (`TECHNIQUES.md`).
 
 ## The members
 
