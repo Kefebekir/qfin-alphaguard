@@ -34,6 +34,8 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | Their screen: is half `sized` and half the experts' ahead of `sized` alone at 16-60 minutes? One question, set before the run, after a placebo of its own | `experts_screen.py` → `data/kutbit/screen/experts.html` | run on 26 December, after its placebo passed. The answer is no: +0.0118 against `sized`'s +0.0134, a margin with a t of −1.5. `sized` stays, and the next step is the initiative |
 | What the direction's eye is given: how many of the 971 inputs go with the direction at all, each taken alone, on 2016-2017 beside the random walks | `input_count.py`, `results_inputs.txt` | done: 118 beyond a \|t\| of 2, 82 of them in the window's last 30 minutes |
 | A filter before that eye, Efe's question: does a ridge forecast the direction better when it learns which inputs to open? One question, set before the run, after a placebo of its own | `filter_study.py` → `data/kutbit/filter/filter.html` | run on 26 December, after its placebo passed. The answer is no: on 2017, +0.0118 behind the learned filter against +0.0123 on every input, a margin with a t of −0.4. The experts keep every input |
+| The initiative, enter or wait, step 4 of the direction study: for each stock, minute and horizon, how much of the tree's promise to believe, less the cost of the day, over the risk; by a simple rule, and by Efe's arbiter, who trusts by the situation | `initiative.py`, step by step in `INITIATIVE_GUIDE.md`; the day's cost in `day_costs.py`, the trees for days they never learned in `crossfit.py` | written |
+| Its screen: do the trades the arbiter values most bring more after cost than the simple rule's, at 16-60 minutes? One question, set before the run, after a first exam on 2016-2017 and a placebo of its own | `initiative_screen.py` → `data/kutbit/screen/initiative.html` | written; Efe runs its placebo, then the screen |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -836,6 +838,78 @@ For information:
 
 Our reading: the ridge already turns the weak inputs down. Closing them loses the little each one
 adds along with its noise.
+
+## The initiative
+
+Step 4 of the direction study (26 December 2026; `TECHNIQUES.md`): the tree forecasts, and this part
+decides whether the forecast is worth a trade. For each stock, minute and horizon there is one
+reckoning:
+
+    value = (trust × promise − cost) / risk
+
+The promise is the move the tree expects, `sized`'s lean times the size; the cost is the round trip
+on that day; the risk is the worst moment expected on the way. Above zero it enters, long or short;
+otherwise it waits. Every trade is sized to the same risk, so gains are counted in R, one R being
+that worst moment. Three rules differ in their trust alone:
+- `word` believes the tree fully;
+- `simple` learns one number for each band, the share of its promise the tree keeps;
+- `arbiter`, Efe's judge above the experts, raises or lowers simple's trust by the situation: the
+  VIX, the day's pace, the hour, the news, the cost, whether it is an ETF, how large the promise is
+  and how far the five trees and the other specialists agree. It never sees which way prices went.
+  Where the days do not agree on something, it stays with the simple rule.
+
+`INITIATIVE_GUIDE.md` explains it step by step, with an example.
+
+Two things had to be put right before any of this could be judged:
+- **The arbiter learns only from days its trees never learned.** The tree kept has learned all of
+  2016-2017 and sounds too sure there. So each half-year of those two is forecast by trees learned on
+  the other three (`crossfit.py`). 2017 alone would not do: no day of it came after a VIX of 20 or
+  more, and 58 days of 2018 did.
+- **The cost follows the day** (`day_costs.py`). On the cost study's quotes a stock's spread was 1.24
+  times its mean after a VIX of 20 or more, and 0.86 times it after one below 13. At the mean price a
+  rule that likes storms would look better than it is.
+
+Set before the run, on the 1% each rule values most at each horizon:
+- a first exam: on the half-years of 2016-2017, by rules that never learned them, the arbiter must be
+  ahead of the simple rule, or it is dropped before 2018 is read;
+- one question of 2018: at 16-60 minutes, do the arbiter's trades bring more after cost than the
+  simple rule's, with a t of 2? If so the arbiter is the tree's initiative. If not, the simple rule
+  is;
+- whether it earns money is a claim of its own: what the initiative's trades bring after cost must
+  be above zero with a t of 2.
+
+**Days are counted, not trades.** The trades of one day move together, and a few days hold many of
+them: half of the simple rule's best 1% stood on 27 of 482 days when they were counted on 2016-2017,
+without reading what came of them. The fewer the days, the easier luck passes for proof. With half
+the trades on four days the usual t, with days as clusters, passes 3 about two times in a hundred
+by luck alone, where three in a thousand are expected; a thin slice of the random walks came to
+4.46. `days_t` measures each day from what is asked about, zero or "both rules are alike", and is
+not fooled.
+
+What to expect: if the tree keeps its promise on new days as it did on the fifth screen, about a
+quarter at 16-30 minutes and a fifth at 31-60, the simple rule's best 1% lose about 0.8 bps a trade
+after cost, and the arbiter must find moments where the tree is nearly twice as good just to break
+even.
+
+The tests reckon every look one at a time and compare the sums. On planted worlds the arbiter finds
+the storms in which the tree is right, and gains nothing where no situation is better. On eight
+slices of the random walks nothing reached a t of 3. 144 planted bugs, each caught: 14 in the day's
+cost, 18 in the trees, 47 in the rules and 65 in the screen.
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_day_costs.py tests/test_kutbit_crossfit.py tests/test_kutbit_initiative.py tests/test_kutbit_initiative_screen.py
+```
+
+The placebo comes first, then the screen; each takes about 70 minutes on the GPU, and a run that was
+stopped goes on with the trees it has:
+
+```bash
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/initiative_screen.py placebo
+```
+
+```bash
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/initiative_screen.py screen
+```
 
 ## The hedge study
 
