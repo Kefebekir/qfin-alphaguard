@@ -30,6 +30,8 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run five times, on 1-3 and 25 December. The third, an ensemble of five seeds with its chances scaled: the size, the worst and best moments and the range beat their ridges at 366-383 of 389 horizons, the direction at 176 and the return at 192; its chances were no longer too sure. The fourth judged the rise and fall specialists' judge: its lean was behind the old direction at 28 horizons and ahead at none, though learning them raised the return's correlation in every band. The fifth judged the direction taught by the move's size: both heads were ahead of the old direction, `sized` at 26 horizons and `soft` at 16, and behind it at none, on weak evidence. Nothing has paid its own cost |
 | The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
 | The members: each member of the screen's ensemble judged alone on 2018 beside it, a diagnostic | `members.py` → `data/kutbit/screen/members.html` | run on 2 December: the first seed was the best of the five in the return's correlation in every band, and the ensemble beat the members' mean in every band; the first seed was lucky, and the ensemble is the fairer picture |
+| The direction's view experts, step 2 of the direction study: five small experts, each with an eye of its own on a part of the inputs, and a router that shares the forecast out among them, beside the tree | `experts.py`, step by step in `EXPERTS_GUIDE.md`, checked by `tests/test_kutbit_experts.py` | written; Efe trains them |
+| Their screen: is half `sized` and half the experts' ahead of `sized` alone at 16-60 minutes? One question, set before the run, after a placebo of its own | `experts_screen.py` → `data/kutbit/screen/experts.html` | written; Efe runs it |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -637,7 +639,7 @@ Against the fourth screen, two runs side by side and not a paired test:
 
 Changing how the direction is taught moved it a little and did not close the gap to its cost.
 Next is step 2 of the direction study: small experts that each see a part of the same inputs,
-with a router (`TECHNIQUES.md`).
+with a router (The view experts, below).
 
 ## The members
 
@@ -666,6 +668,54 @@ The tests check, on made-up sessions:
 - the reading, by hand.
 
 14 planted bugs are each caught.
+
+## The view experts
+
+Step 2 of the direction study (26 December 2026; `TECHNIQUES.md`) gives the direction eyes of its
+own. In the tree every specialist reads one shared eye, and on the fifth screen's trees only
+about 3% of the steady pull that shapes it came from the direction. `experts.py` puts five small
+experts beside the tree, each with its own part of the same inputs: the last 5 minutes, the last
+30, the shape of the 120 minutes in blocks of 10, the stock against QQQ, and a straight line on
+everything. Each forecasts the direction taught by the move's size, as `sized` does. A router
+gives each a share at each row and horizon. It sees the situation, such as the time of day, the
+VIX and how far the day has moved, but never which way, and it leaves every expert at least 10%.
+88,810 numbers, a quarter of the tree's. `EXPERTS_GUIDE.md` explains them step by step.
+
+They were planned inside the rise and fall specialists. Both screens that judged rise − fall put
+it behind the old direction, so the experts go straight to the direction instead.
+
+`experts_screen.py` judges them on 2018 beside the tree the fifth screen kept, which is not
+learned again. The new direction is half `sized` and half the experts', each half first divided
+by its usual size at the horizon. Set before the run:
+- one question of 2018: at 16-60 minutes ahead, as one number, is the new direction ahead of
+  `sized` in each day's correlation with the return, with a t of 2? If so it is the tree's
+  direction and `sized` its ruler. If not, `sized` stays, the direction is polished no further,
+  and the next step is the initiative;
+- the router earns its place before that, on the last quarter of 2017, with experts that have
+  not seen it. Unless the same number is higher through the router than by the experts' plain
+  mean, the plain mean stands for them;
+- the rest is for information: each expert alone, each band, the strongest 1% after its cost, and
+  whom the router heard.
+
+The experts learn as the tree does, five seeds, their epochs and weights chosen on the same
+quarter, here by the loss of the two mixtures. The placebo runs the same screen on the random
+walks, and the tree kept forecasts them too, so the question itself goes through the placebo.
+The screen starts by asking the tree kept for the fifth screen's own losses and stops if they
+differ. A run takes about 43 minutes if the first epoch is kept, and longer if the small experts
+want more.
+
+One year can prove only a large lead. On the fifth screen the margin between two leans at these
+minutes had a standard error of 0.0007 to 0.0017, so a t of 2 takes 10-25% of `sized`'s
+correlation. The published example of routed experts gained 11% (TRA, Lin et al. 2021).
+
+The tests work the forecast pair by pair in numpy, check whose numbers each loss reaches, and
+give the tree's own learning loop this network to find the same weights, bit for bit. On planted
+rows each expert learns the edge only where it can see it, and the router learns whom to hear.
+96 planted bugs, each caught: 37 in the network and 59 in its screen.
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_experts.py tests/test_kutbit_experts_screen.py
+```
 
 ## The hedge study
 

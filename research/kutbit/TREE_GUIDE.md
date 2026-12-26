@@ -196,6 +196,8 @@ heads of their own beside the old direction specialist:
   and 0.66, so here GCE would be a scaled cross-entropy. It waits in step 3 (`TECHNIQUES.md`).
 - They are drawn after the judge, so a seed draws the rest of the tree as before: two heads
   of 3,137 numbers, 351,043 in all.
+- The fifth screen put both ahead of the old direction, and `sized` is the tree's direction
+  since. Step 2 gives it view experts of its own, beside the tree (`EXPERTS_GUIDE.md`).
 
 ## Step 5: the loss (`softplus`, `cross_entropy`, `pinball`, `loss`)
 
