@@ -10,6 +10,10 @@ that runs on its own hardware; a backtest that looks good is not the goal. Real
 money comes last, and only if the system beats simple alternatives after costs and
 tax. This page says what works today and what does not.
 
+[Status](#status) · [How it works](#how-it-works) · [Evidence](#what-the-evidence-says) ·
+[KUTBIT](#kutbit-my-own-intraday-model) · [Getting started](#getting-started) ·
+[Repository layout](#repository-layout) · [Deployment](#deployment)
+
 ## Status
 
 | Stage | State |
@@ -17,7 +21,8 @@ tax. This page says what works today and what does not.
 | Data, an event-driven backtester with costs, and the risk rules (Guard) | done |
 | The QQQ intraday rule in the engine, every decision logged and shown day by day | done |
 | Paper trading on Alpaca, on AWS every weekday | running; the gate is 8 clean weeks |
-| Machine-learning challengers in shadow | N5 and N6 are recording forward |
+| Machine-learning challengers in shadow | N5 and N6, frozen in October 2026, are judged on new days only |
+| KUTBIT, my own intraday model | in research; no version has paid its trading costs yet |
 | Hardware: the network on an FPGA, then the whole engine on an Arm-based board | planned, see [below](#hardware-the-next-experiment) |
 | C++ execution engine | planned |
 | Small real-money trading, with scaling and stop rules | planned; off until I turn it on by hand |
@@ -65,9 +70,9 @@ Everything else below was measured against it, or against no trade.
 **The record is still thin.** Of the first 12 sessions (19 October – 3 November
 2026), the engine stopped before the open on 9, because IEX's minute bars from
 before the open reached its core. No position was at risk. The fix went live on 4
-November, and on each of the three sessions since, all 13 decisions matched a
-backtest of that day. Those three days made +413.70 USD on 30,000; they show the
-engine works and say nothing yet about what the rule earns.
+November, and on each of the three sessions that followed (4–6 November), all 13
+decisions matched a backtest of that day. Those three days made +413.70 USD on
+30,000; they show the engine works and say nothing yet about what the rule earns.
 
 ### The models
 
@@ -85,10 +90,32 @@ knows nothing after the year before it. I train the models myself.
 | N6 | My own network on PIT-4B's frozen readings | second look +6.11, t +1.99; recording since 30 October 2026 |
 
 Results are basis points a day after costs on 2022 – 9 October 2026; N6's second look
-runs through 2026 as well. N5's and N6's records are days old and prove nothing yet. They are the test that
+runs through 2026 as well. N5's and N6's records are still too short to prove anything. They are the test that
 matters: every year of the news has been seen by now, so only new days can judge
 them. An edge with a Sharpe ratio of 2 is found in about two years, and one of 1
 takes eight or more.
+
+### KUTBIT, my own intraday model
+
+KUTBIT is separate from the QQQ rule and does not trade yet. It reads the minute charts of
+50 liquid stocks and 16 ETFs, forecasts each one's move apart from QQQ, and is meant to
+trade only when the forecast is worth more than its cost
+([decision 0023](docs/decisions/0023-kutbit.md)).
+
+**There is a real signal, and it is smaller than the cost of trading it.** On 2020–2021 a
+linear model's strongest 1% of forecasts earned 1.89 bps a signal before costs; the median
+stock's round trip costs 2.80 bps.
+
+| Version | What it tried | Result on 2020–2021 |
+| --- | --- | --- |
+| 1 | An agent that trades extreme minutes | failed: below a simple bet against those without a headline at the open |
+| 2 | A neural network on the linear model's inputs | failed: forecasts at every horizon, but below the linear model |
+| 3 | The linear model with the sector's move added | failed: helps at 1–15 minutes, not at 15–60 |
+
+The current version is a tree of small forecasters, one for each minute ahead to the close.
+On 2018, days it did not learn from, it forecasts the size and range of a move better than
+its linear rulers at most horizons, and the direction only slightly. Nothing in it has paid
+its own cost yet. Every step is in [research/kutbit](research/kutbit/README.md).
 
 ### What did not work
 
@@ -180,7 +207,9 @@ The design is in
 
 ## Getting started
 
-Requires [uv](https://docs.astral.sh/uv/).
+You need [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if it is missing.
+
+### Without any account
 
 ```bash
 git clone https://github.com/Kefebekir/qfin-alphaguard.git
@@ -188,23 +217,70 @@ cd qfin-alphaguard
 uv sync
 uv run pytest
 
-# run the data pipeline on generated data (no network needed)
+# the data pipeline on generated prices: no network, no keys
 uv run qfin ingest --synthetic
-
-# real data: EODHD's history to 10 November 2026 (data/raw/prices_eodhd.parquet),
-# continued with Alpaca's daily bars; needs Alpaca's keys in .env
-uv run --env-file .env qfin ingest
-
-# 1-minute bars: these still ask EODHD, whose subscription ended (decision 0022)
-uv run --env-file .env qfin intraday
-uv run --env-file .env qfin etf-minutes QQQ
-
-# the nightly plan on the stored minutes, against SPY and equal weight
-uv run qfin backtest
-
-# today's session of the QQQ strategy, on Alpaca's paper account only
-uv run --env-file .env qfin live
+# a portfolio plan from those prices
+uv run qfin plan --synthetic
 ```
+
+The first writes 30 made-up tickers to `data/raw/prices_synthetic.parquet`, apart from any
+real prices.
+
+### With Alpaca's keys
+
+Put the keys of an Alpaca **paper** account in a file named `.env`, which git ignores:
+
+```bash
+ALPACA_API_KEY_ID=...
+ALPACA_API_SECRET_KEY=...
+```
+
+| Command | What it does | Also needs |
+| --- | --- | --- |
+| `qfin live --check` | Connects, reconciles and opens both streams, then stops; trades nothing | |
+| `qfin live` | Runs today's session of the QQQ strategy on the paper account | |
+| `qfin live-report` | Compares a session with a backtest of the same day | that session's folder |
+| `qfin news-capture` | Stores the day's news as it stands at 15:31 New York time | |
+| `qfin ingest` | Continues the daily prices with Alpaca's bars | EODHD's history, see below |
+| `qfin plan` | Builds the nightly plan's next portfolio | `qfin ingest`; no keys |
+| `qfin backtest` | Replays that plan against SPY and equal weight | the stored minutes; no keys |
+
+Run a command that needs keys as `uv run --env-file .env qfin <command>`, and the others as
+`uv run qfin <command>`. `--help` after any command lists its options.
+
+**The market data is not in this repository.** The daily history to 10 November 2026 came
+from a paid EODHD subscription that has ended
+([decision 0022](docs/decisions/0022-daily-prices-from-alpaca.md)). `qfin ingest` expects it
+at `data/raw/prices_eodhd.parquet`. `qfin intraday` and `qfin etf-minutes`, which download
+1-minute bars, still need a key of EODHD's (`EODHD_API_KEY`). A fresh clone therefore
+runs the tests and the synthetic pipeline, but cannot repeat the backtests without data
+of its own.
+
+### Before a commit
+
+CI runs these, a Docker build and the synthetic pipeline inside the image, on every push
+and pull request:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest
+```
+
+## Repository layout
+
+| Path | What is in it |
+| --- | --- |
+| `src/qfin_alphaguard/` | The package behind `qfin`: events, strategy, plan and portfolio |
+| `src/qfin_alphaguard/backtest/` | The event loop, the simulated broker and the shadow record |
+| `src/qfin_alphaguard/live/` | The live engine: orders, streams, journal, reconciliation and report |
+| `src/qfin_alphaguard/guard/` | The risk checks; their limits are in `guard.yaml` and `guard_qqq.yaml` |
+| `src/qfin_alphaguard/data/` | Downloads, validation, index membership, splits and dividends |
+| `research/` | Experiments, each with its rules and results; never imported by the live path |
+| `challengers/` | The cards of the frozen models |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md) and [decision records](docs/decisions/) |
+| `infra/aws/` | Task definitions, policies and the [live engine's setup](infra/aws/LIVE.md) |
+| `tests/` | The tests, for the package and the research code |
 
 ## Deployment
 
@@ -230,9 +306,6 @@ research models, pytest, ruff, Docker, the Alpaca API, AWS (ECR, ECS Fargate,
 EventBridge Scheduler, S3, SSM, SNS), GitHub Actions.
 
 Planned: C++20, and SystemVerilog and hls4ml on an AMD Artix-7 and the Kria KV260.
-
-More detail: [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md) and
-[decision records](docs/decisions/).
 
 ## License
 
