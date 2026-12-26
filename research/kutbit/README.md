@@ -31,7 +31,9 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
 | The members: each member of the screen's ensemble judged alone on 2018 beside it, a diagnostic | `members.py` → `data/kutbit/screen/members.html` | run on 2 December: the first seed was the best of the five in the return's correlation in every band, and the ensemble beat the members' mean in every band; the first seed was lucky, and the ensemble is the fairer picture |
 | The direction's view experts, step 2 of the direction study: five small experts, each with an eye of its own on a part of the inputs, and a router that shares the forecast out among them, beside the tree | `experts.py`, step by step in `EXPERTS_GUIDE.md`, checked by `tests/test_kutbit_experts.py` | written; Efe trains them |
-| Their screen: is half `sized` and half the experts' ahead of `sized` alone at 16-60 minutes? One question, set before the run, after a placebo of its own | `experts_screen.py` → `data/kutbit/screen/experts.html` | written; Efe runs it |
+| Their screen: is half `sized` and half the experts' ahead of `sized` alone at 16-60 minutes? One question, set before the run, after a placebo of its own | `experts_screen.py` → `data/kutbit/screen/experts.html` | its placebo passed on 26 December; Efe runs the screen |
+| What the direction's eye is given: how many of the 971 inputs go with the direction at all, each taken alone, on 2016-2017 beside the random walks | `input_count.py`, `results_inputs.txt` | done: 118 beyond a \|t\| of 2, 82 of them in the window's last 30 minutes |
+| A filter before that eye, Efe's question: does a ridge forecast the direction better when it learns which inputs to open? One question, set before the run, after a placebo of its own | `filter_study.py` → `data/kutbit/filter/filter.html` | written; Efe runs it |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -715,6 +717,76 @@ rows each expert learns the edge only where it can see it, and the router learns
 
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_experts.py tests/test_kutbit_experts_screen.py
+```
+
+## The input filter
+
+Efe's question of 26 December 2026: would the direction do better if its eye were given less,
+through a filter that learns which inputs to let in?
+
+**Is there anything to filter?** `input_count.py` takes each input alone on the learning years,
+2016-2017: each day's correlation with the move apart from QQQ, 16 to 60 minutes ahead, and its t
+over the 482 days. It fits nothing and does not read 2018. Of the 971 inputs, 118 go with the
+direction beyond a |t| of 2 (`results_inputs.txt`):
+
+| Inputs | Of | Beyond \|t\| 2 | On the random walks |
+|---|---|---|---|
+| 0-9 minutes ago | 80 | 37 | 0 |
+| 10-29 minutes ago | 160 | 45 | 0 |
+| 30-59 minutes ago | 240 | 25 | 0 |
+| 60-119 minutes ago | 480 | 8 | 2 |
+| the scalars | 11 | 3 | 1 |
+
+- They are the moves, the stock's own (42), QQQ's (25) and the one apart from it (18), the
+  distance from the VWAP (22) and the volume (8). The range, the news and whether a bar was seen
+  leave no trace.
+- It lasts: the 20 strongest inputs of 2016 kept 79% of their correlation in 2017, on the same
+  side. On the walks nothing was kept.
+- It is a weak voice. The strongest input has a correlation of 0.0138. A filter can take noise
+  away from it, not make it louder.
+- An input that matters only together with another leaves no trace here.
+
+**What is a filter worth?** `filter_study.py` asks the ridge before any network is taught one.
+Three ridges learn from the same rows of 2016 and are judged on 2017:
+- `all` sees every input, as the tree's ruler does;
+- `last30` sees the last 30 minutes and the scalars, a filter set by hand;
+- `knobs` sees every input through 107 knobs that it learns, one for each channel in each ten
+  minutes of the window and one for each scalar.
+
+**Why some knobs close.** A knob multiplies its inputs, and the knob and the weights behind it
+each pay a price on their squares. Once the two share that price in the cheapest way, what is left
+is a price on the size of their product, not on its square: the group lasso (Yuan and Lin 2006). A
+price on the square, the ridge's, is next to nothing for a small weight, so a ridge keeps a little
+of every input. A price on the size is as steep at zero as anywhere, so a knob that explains less
+than it costs stays at exactly zero. In a network, weight decay on a gate and on the weights
+behind it does the same (Hoff 2017).
+
+Set before the run:
+- one question: on 2017, at 16-60 minutes ahead, as one number, is `knobs` ahead of `all` in each
+  day's correlation with the return, with a t of 2?
+- if so, the direction's experts get a filter when they are next taught: the knobs if those are
+  ahead of `last30` too, the simple cut if not. If not, they keep every input. It does not reopen
+  the rule set for the view experts, and the risk specialists keep every input either way;
+- the rest is for information: the bands, the quarters of 2017, which knobs opened, and which open
+  when 2017 is learned instead.
+
+Each dial, the ridge's penalty or the knobs' price, is chosen on the last quarter of 2016. The
+count had read 2017, so a yes is a reason to go on, not a proof.
+
+The command runs the placebo first, the same study on the random walks, and reads the real prices
+only if it passes. It takes about five minutes on the GPU:
+
+```bash
+OMP_NUM_THREADS=8 PYTHONPATH=src data/llmenv/bin/python research/kutbit/filter_study.py
+```
+
+The tests hold the knobs to the group lasso's own conditions, to the case that can be worked by
+hand, and to the form with a knob and the weights behind it. On planted rows the two knobs with an
+edge open and the others stay closed. 85 planted bugs, each caught: 58 in the study and 27 in the
+count.
+
+```bash
+PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_filter_study.py tests/test_kutbit_input_count.py
 ```
 
 ## The hedge study

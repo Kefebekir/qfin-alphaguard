@@ -198,9 +198,12 @@ week alongside university.
     five small experts, each with an eye of its own on a part of the same inputs, and a router
     that shares the forecast out among them, beside the tree and not inside it. One question
     was set before the run: at 16-60 minutes, is half `sized` and half the experts' ahead of
-    `sized` alone with a t of 2? Next, Efe runs its placebo and its screen. If the answer is
-    no, the direction is polished no further. Then come the initiative, the commanders and the
-    top KUTBIT, before any rules are written.
+    `sized` alone with a t of 2? Its placebo passed on 26 December; next, Efe runs its screen.
+    If the answer is no, the direction is polished no further. Efe's question of the same day,
+    whether a learned filter before the direction's eye would cut its noise, goes to the ridge
+    first, on 2016-2017 alone (`filter_study.py`): each taken alone, 118 of the 971 inputs go
+    with the direction, 82 of them in the last 30 minutes. Then come the initiative, the
+    commanders and the top KUTBIT, before any rules are written.
     `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or not, and
     why. The bank of real paths and the simulator wait for a forecast that pays its
     own costs.
