@@ -1,0 +1,24 @@
+Each input alone with the return, 16-60 minutes ahead, 2016-2017: 10,165,890 rows, 482 days
+
+inputs beyond |t| 2                   of   real  walks
+all                                  971    118      3
+  the window, 0-4 minutes ago         40     21      0
+  the window, 5-9 minutes ago         40     16      0
+  the window, 10-29 minutes ago      160     45      0
+  the window, 30-59 minutes ago      240     25      0
+  the window, 60-119 minutes ago     480      8      2
+  move, all its minutes              120     42      0
+  range, all its minutes             120      0      0
+  volume, all its minutes            120      8      0
+  vwap, all its minutes              120     22      0
+  news, all its minutes              120      0      2
+  market, all its minutes            120     25      0
+  apart, all its minutes             120     18      0
+  seen, all its minutes              120      0      0
+  the scalars                         11      3      1
+inputs beyond |t| 3                  971     42      0
+
+Inputs apart from one another would give 44 beyond |t| 2 by chance.
+The scalars beyond it on real prices: since_open, etf, beta.
+The strongest input's correlation: 0.0138; on the walks 0.0090.
+The 20 strongest of 2016 kept 79% of their size on the same side in 2017; on the walks -6%.
