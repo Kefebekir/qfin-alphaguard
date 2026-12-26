@@ -219,6 +219,13 @@ On this laptop's GPU (an RTX 5070 Laptop, 8 GB):
   minutes;
 - the rows take 3.5 GB of the GPU, and the most taken at once is 4.6.
 
+## What the screen said
+
+On 26 December 2026 the placebo passed and the screen said no: at 16-60 minutes, as one number, the
+new direction's correlation with the return was +0.0118 against `sized`'s +0.0134, a margin with
+a t of −1.5. The tree keeps `sized`, and the next step is the initiative. The README's section on
+the view experts has the rest.
+
 ## In a minute
 
 The tree's direction reads an eye that was shaped by the risk specialists. So five small experts
@@ -228,4 +235,4 @@ what kind of moment it is, never at which way prices went, and says how much to 
 none falls below a tenth. The experts learn alone, and the router learns with them held still, so
 it can be dropped without touching them. Half of the new direction is theirs and half the tree's,
 each first brought to its usual size. One question, asked once and written down beforehand,
-decides whether it stays.
+decided whether it stays, and it does not.

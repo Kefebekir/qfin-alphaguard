@@ -30,10 +30,10 @@ It is separate from the QQQ rule: its own code, its own Guard file and its own a
 | The screen: every horizon KUTBIT's karne on 2018, each specialist against a ridge for its own horizon and target, after a placebo on random walks | `screen.py` → `data/kutbit/screen/` | run five times, on 1-3 and 25 December. The third, an ensemble of five seeds with its chances scaled: the size, the worst and best moments and the range beat their ridges at 366-383 of 389 horizons, the direction at 176 and the return at 192; its chances were no longer too sure. The fourth judged the rise and fall specialists' judge: its lean was behind the old direction at 28 horizons and ahead at none, though learning them raised the return's correlation in every band. The fifth judged the direction taught by the move's size: both heads were ahead of the old direction, `sized` at 26 horizons and `soft` at 16, and behind it at none, on weak evidence. Nothing has paid its own cost |
 | The learning techniques: which the tree uses now, which come at step 3, which are in the second line or separate variants, and which not yet, each with its paper and its reason | `TECHNIQUES.md` | gathered on 1 December; updated at the end of each step |
 | The members: each member of the screen's ensemble judged alone on 2018 beside it, a diagnostic | `members.py` → `data/kutbit/screen/members.html` | run on 2 December: the first seed was the best of the five in the return's correlation in every band, and the ensemble beat the members' mean in every band; the first seed was lucky, and the ensemble is the fairer picture |
-| The direction's view experts, step 2 of the direction study: five small experts, each with an eye of its own on a part of the inputs, and a router that shares the forecast out among them, beside the tree | `experts.py`, step by step in `EXPERTS_GUIDE.md`, checked by `tests/test_kutbit_experts.py` | written; Efe trains them |
-| Their screen: is half `sized` and half the experts' ahead of `sized` alone at 16-60 minutes? One question, set before the run, after a placebo of its own | `experts_screen.py` → `data/kutbit/screen/experts.html` | its placebo passed on 26 December; Efe runs the screen |
+| The direction's view experts, step 2 of the direction study: five small experts, each with an eye of its own on a part of the inputs, and a router that shares the forecast out among them, beside the tree | `experts.py`, step by step in `EXPERTS_GUIDE.md`, checked by `tests/test_kutbit_experts.py` | run on 26 December and not used: `sized` alone forecasts better |
+| Their screen: is half `sized` and half the experts' ahead of `sized` alone at 16-60 minutes? One question, set before the run, after a placebo of its own | `experts_screen.py` → `data/kutbit/screen/experts.html` | run on 26 December, after its placebo passed. The answer is no: +0.0118 against `sized`'s +0.0134, a margin with a t of −1.5. `sized` stays, and the next step is the initiative |
 | What the direction's eye is given: how many of the 971 inputs go with the direction at all, each taken alone, on 2016-2017 beside the random walks | `input_count.py`, `results_inputs.txt` | done: 118 beyond a \|t\| of 2, 82 of them in the window's last 30 minutes |
-| A filter before that eye, Efe's question: does a ridge forecast the direction better when it learns which inputs to open? One question, set before the run, after a placebo of its own | `filter_study.py` → `data/kutbit/filter/filter.html` | written; Efe runs it |
+| A filter before that eye, Efe's question: does a ridge forecast the direction better when it learns which inputs to open? One question, set before the run, after a placebo of its own | `filter_study.py` → `data/kutbit/filter/filter.html` | run on 26 December, after its placebo passed. The answer is no: on 2017, +0.0118 behind the learned filter against +0.0123 on every input, a margin with a t of −0.4. The experts keep every input |
 | The bank of real paths: the shapes of what may follow, in the target's units, with QQQ's path beside each | | once a forecast pays its own costs; variants 2 and 3 did not (decisions 0027 and 0028) |
 | The simulator: fills, costs, margin and stops | | to come; its broker rules are Efe's |
 | The decision layer | | to come; its rule is Efe's |
@@ -719,6 +719,30 @@ rows each expert learns the edge only where it can see it, and the router learns
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_experts.py tests/test_kutbit_experts_screen.py
 ```
 
+The screen, on 26 December 2026. The placebo passed all 122 of its checks: the largest |t| was
+1.56, and the question itself came to 0.04. Both runs kept the first epoch and the averaged
+weights and took 45 minutes. **The answer is no.** At 16-60 minutes the new direction's
+correlation with the return was +0.0118 and `sized`'s +0.0134, a margin of −0.0015 with a t of
+−1.5. So `sized` stays, the direction is polished no further, and the next step is the initiative.
+
+For information:
+- the experts' plain mean was behind `sized` by 0.0039 (t −2.1), and each of the five was below
+  it in every band. At 16-60 minutes the shape of the two hours (0.0108) and the last 5 minutes
+  (0.0104) did best, then the last 30 minutes (0.0089), the stock against QQQ (0.0047) and the
+  straight line (−0.0027). At 1-5 minutes the last 5 came close, 0.0162 against 0.0169;
+- the router was dropped before 2018 was read. On the last quarter of 2017 the same number was
+  0.0236 through it and 0.0272 by the plain mean (t −2.0). On 2018 it was above the mean (t 1.4)
+  and still below `sized` (t −1.5);
+- nothing paid its own cost. The new direction's strongest 1% lost 2.43, 1.47, 0.59 and 0.19 bps
+  a signal in the four bands to 60 minutes, and earned 1.57 and 2.32 beyond them, which cannot be
+  told apart from zero (t 0.6 and 0.4).
+
+The experts were built on the thought that the direction is held back by an eye made for others.
+With eyes of its own it did no better, so that was not what held it back. Teaching it by the
+move's size had moved it a little (the fifth screen), and a filter before its eye did not (The
+input filter, below). What these 971 inputs say about the direction looks nearly used up. The
+question left is when it is worth acting on.
+
 ## The input filter
 
 Efe's question of 26 December 2026: would the direction do better if its eye were given less,
@@ -788,6 +812,30 @@ count.
 ```bash
 PYTHONPATH=src data/llmenv/bin/python -m pytest tests/test_kutbit_filter_study.py tests/test_kutbit_input_count.py
 ```
+
+The run, on 26 December 2026. The placebo passed all 18 of its checks; the largest |t| was 1.03.
+**The answer is no.** On 2017, at 16-60 minutes, as one number:
+
+| | Correlation with the return (t) | Its margin over `all` (t) |
+|---|---|---|
+| `all` | +0.0123 (3.5) | |
+| `knobs` | +0.0118 (3.4) | −0.0005 (−0.4) |
+| `last30` | +0.0154 (5.2) | +0.0031 (1.1) |
+
+So the experts keep every input. The margin's standard error was 0.0012: a gain of a fifth of
+`all`'s correlation would have shown, and a smaller one cannot be ruled out.
+
+For information:
+- the tighter the filter, the weaker the forecast. On the last quarter of 2016 it scored 0.0131 at
+  the price kept, which leaves 56 of the 107 knobs open on all of 2016, and 0.0072 at the
+  dearest. At no price did it reach the 0.0135 of `all`;
+- 31 of those 56 knobs open again when 2017 is learned instead; chance would give 22.5;
+- the cut by hand scored highest, but with a t of 1.1, and it was behind `all` on the last quarter
+  of 2016 and of 2017. It was not the question, and on 2018 the view expert that sees the same
+  last 30 minutes was behind `sized`.
+
+Our reading: the ridge already turns the weak inputs down. Closing them loses the little each one
+adds along with its noise.
 
 ## The hedge study
 

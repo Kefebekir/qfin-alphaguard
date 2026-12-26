@@ -194,16 +194,14 @@ week alongside university.
     numbers. The fifth screen (25 December) put both ahead of the old direction, `sized`, the
     head weighed by |z|, at 26 horizons and `soft` at 16, and behind it at none. The evidence is
     weak: `sized` led on the placebo's random walks too. Nothing paid its own cost. `sized` is
-    the tree's direction since, with the old one as its ruler. Step 2 is written (26 December):
-    five small experts, each with an eye of its own on a part of the same inputs, and a router
-    that shares the forecast out among them, beside the tree and not inside it. One question
-    was set before the run: at 16-60 minutes, is half `sized` and half the experts' ahead of
-    `sized` alone with a t of 2? Its placebo passed on 26 December; next, Efe runs its screen.
-    If the answer is no, the direction is polished no further. Efe's question of the same day,
-    whether a learned filter before the direction's eye would cut its noise, goes to the ridge
-    first, on 2016-2017 alone (`filter_study.py`): each taken alone, 118 of the 971 inputs go
-    with the direction, 82 of them in the last 30 minutes. Then come the initiative, the
-    commanders and the top KUTBIT, before any rules are written.
+    the tree's direction since, with the old one as its ruler. Step 2 gave the direction five
+    small experts beside the tree, each with an eye of its own on a part of the same inputs, and
+    a router. Its screen (26 December) said no: at 16-60 minutes the new direction's
+    correlation was +0.0118 against `sized`'s +0.0134 (margin t −1.5). Nor did a learned filter
+    before the eye, Efe's question of the same day, help a ridge on 2017 (`filter_study.py`,
+    margin t −0.4). By the rule set before the run `sized` stays and the direction is polished
+    no further. Next comes the initiative, which learns when a forecast is worth a trade after
+    its cost, then the commanders and the top KUTBIT, before any rules are written.
     `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or not, and
     why. The bank of real paths and the simulator wait for a forecast that pays its
     own costs.
