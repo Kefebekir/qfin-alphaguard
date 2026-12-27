@@ -200,8 +200,15 @@ week alongside university.
     correlation was +0.0118 against `sized`'s +0.0134 (margin t −1.5). Nor did a learned filter
     before the eye, Efe's question of the same day, help a ridge on 2017 (`filter_study.py`,
     margin t −0.4). By the rule set before the run `sized` stays and the direction is polished
-    no further. Next comes the initiative, which learns when a forecast is worth a trade after
-    its cost, then the commanders and the top KUTBIT, before any rules are written.
+    no further. The initiative, step 4, is written (`initiative.py`, step by step in
+    `INITIATIVE_GUIDE.md`): for each stock, minute and horizon it believes a part of the tree's
+    promise, takes off the round trip on that day and divides by the worst moment expected,
+    and enters above zero. A simple rule always believes the same part; Efe's arbiter believes
+    more or less by the situation, never by which way prices went. It learns on 2016-2017 from
+    forecasts by trees that never learned the day, and is asked one question of 2018: do the
+    1% it values most bring more after cost, at 16-60 minutes, than the simple rule's, with a t
+    of 2? Its placebo and its screen are Efe's to run. Then come the commanders and the top
+    KUTBIT, before any rules are written.
     `research/kutbit/TECHNIQUES.md` keeps every learning technique surveyed, tried or not, and
     why. The bank of real paths and the simulator wait for a forecast that pays its
     own costs.
